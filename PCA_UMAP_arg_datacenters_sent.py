@@ -76,7 +76,8 @@ def load_and_compute_pca(file_source):
         if (S[:j, j][keep[:j]] > 0.8).any(): keep[j] = False
     df, Xt = df[keep].reset_index(drop=True), Xt_all[keep]
 
-    pca = PCA(n_components=50, random_state=42)
+    n_pcs = min(50, Xt.shape[0], Xt.shape[1])
+    pca = PCA(n_components=n_pcs, random_state=42)
     Z = pca.fit_transform(Xt.toarray())
     terms = tfidf.get_feature_names_out()
     mean_w = np.asarray(Xt.mean(axis=0)).ravel()
@@ -97,7 +98,7 @@ def load_and_compute_pca(file_source):
     term_df = pd.DataFrame({
         "term": terms, "mean_tfidf": mean_w,
         "Theme": [tema_de.get(t, "Unassigned") for t in terms],
-        **{f"PC{i+1}": pca.components_[i] for i in range(5)}
+        **{f"PC{i+1}": pca.components_[i] for i in range(n_pcs)}
     }).sort_values("mean_tfidf", ascending=False)
 
     tweet_df = pd.DataFrame({
@@ -106,20 +107,21 @@ def load_and_compute_pca(file_source):
         "segment": df["source_type"],
         "top_tfidf_terms": top_terms_per_tweet,
         "term_weights": tweet_term_weights,
-        **{f"PC{i+1}": Z[:, i] for i in range(5)}
+        **{f"PC{i+1}": Z[:, i] for i in range(n_pcs)}
     })
-    return term_df, tweet_df, pca.explained_variance_ratio_, pca.singular_values_
+    return term_df, tweet_df, pca.explained_variance_ratio_, pca.singular_values_, n_pcs
 
 data_source = uploaded_file if uploaded_file is not None else default_csv
 if uploaded_file is None and not default_csv.exists():
     st.error(f"Missing `{default_csv}`. Commit `dc_tweets_raw_rows.csv` to the repository root or upload it in the sidebar.")
     st.stop()
 
-term_df, tweet_df, var_ratio, sing_vals = load_and_compute_pca(data_source)
+term_df, tweet_df, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
 
 # Sidebar Controls
-pc_x = st.sidebar.selectbox("X-Axis Component", [f"PC{i}" for i in range(1, 6)], index=0)
-pc_y = st.sidebar.selectbox("Y-Axis Component", [f"PC{i}" for i in range(1, 6)], index=1)
+pc_options = [f"PC{i}" for i in range(1, n_pcs + 1)]
+pc_x = st.sidebar.selectbox("X-Axis Component", pc_options, index=0)
+pc_y = st.sidebar.selectbox("Y-Axis Component", pc_options, index=1)
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("Inspect Specific Tweet")
@@ -139,7 +141,7 @@ if selected_label:
     sel_row = tweet_df[tweet_df["tweet_id"] == sel_id].iloc[0]
     translated_text = translate_tweet(sel_row["text"])
 
-ix, iy = int(pc_x[2]) - 1, int(pc_y[2]) - 1
+ix, iy = int(pc_x[2:]) - 1, int(pc_y[2:]) - 1
 
 if sel_row is not None:
     st.info(
