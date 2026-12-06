@@ -2,6 +2,10 @@ streamlit
 matplotlib
 pandas
 numpy
+plotly
+scikit-learn
+spacy
 openai
 openpyxl
 deep-translator
+https://github.com/explosion/spacy-models/releases/download/es_core_news_sm-3.8.0/es_core_news_sm-3.8.0-py3-none-any.whl
