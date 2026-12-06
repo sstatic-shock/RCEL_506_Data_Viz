@@ -97,6 +97,14 @@ def translate_tweet(text):
             continue
     return "[Translation rate-limited by host IP — original Spanish shown above]"
 
+def detect_timestamp_series(df):
+    for col in ("created_at", "timestamp", "date", "tweet_date", "datetime", "time"):
+        if col in df.columns:
+            parsed = pd.to_datetime(df[col], errors="coerce", utc=True)
+            if parsed.notna().any():
+                return parsed.dt.tz_convert(None)
+    return pd.Series(pd.NaT, index=df.index)
+
 @st.cache_data
 def load_and_compute_pca(file_source):
     raw = pd.read_csv(file_source)
@@ -159,8 +167,11 @@ def load_and_compute_pca(file_source):
 
     raw_seg = df["source_type"].fillna("general_public").astype(str)
     mapped_seg = raw_seg.map(SEGMENT_LABELS).fillna(raw_seg)
+    ts_series = detect_timestamp_series(df)
+
     tweet_df = pd.DataFrame({
         "tweet_id": df["tweet_id"].astype(str),
+        "created_at": ts_series,
         "text": df["text"],
         "english_text": df["english_text"],
         "segment_code": raw_seg,
@@ -171,7 +182,7 @@ def load_and_compute_pca(file_source):
         "term_weights": tweet_term_weights,
         **{f"PC{i+1}": Z[:, i] for i in range(n_pcs)}
     })
-    return raw, term_df, tweet_df, Z, pca.explained_variance_ratio_, pca.singular_values_, n_pcs
+    return raw, term_df, tweet_df, Xt_csr, terms, Z, pca.explained_variance_ratio_, pca.singular_values_, n_pcs
 
 @st.cache_data(show_spinner="Computing 3D UMAP manifold on 50 PCs...")
 def compute_umap_3d(_Z, n_rows, n_neighbors=15, min_dist=0.1):
@@ -190,7 +201,7 @@ if uploaded_file is None and not default_csv.exists():
     st.error(f"Missing `{default_csv}`. Commit `dc_tweets_raw_rows.csv` to the repository root or upload it in the sidebar.")
     st.stop()
 
-raw_df, term_df, tweet_df, Z, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
+raw_df, term_df, tweet_df, Xt_csr, terms, Z, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
 
 # 1. Sidebar Controls — Tweet Inspection & Term Filters
 st.sidebar.markdown("---")
@@ -270,10 +281,11 @@ else:
 
 sub_terms = sub_terms[sub_terms["Theme"].isin(sel_themes)]
 
-tab1, tab2, tab3 = st.tabs([
+tab1, tab2, tab3, tab4 = st.tabs([
     "Selected Tweet Terms & Position (PCA)",
     "All Tweets Score Map (PCA)",
-    "3D UMAP: Agenda-Setters vs. Public Reaction"
+    "3D UMAP: Agenda-Setters vs. Public Reaction",
+    "TF-IDF Matrix & Tweet Inspector"
 ])
 
 with tab1:
@@ -416,3 +428,133 @@ with tab3:
         ))
     fig3.update_layout(height=720, margin=dict(l=0, r=0, b=0, t=45))
     st.plotly_chart(fig3, use_container_width=True)
+
+with tab4:
+    st.caption(
+        "Filter tweets by time window and source type, inspect the complete original Spanish tweet with its English translation "
+        "and exact TF-IDF term weightings, and explore the TF-IDF matrix across matching tweets."
+    )
+
+    f_col1, f_col2 = st.columns(2)
+    available_segments = [s for s in SEGMENT_LABELS.values() if s in tweet_df["segment"].unique()]
+    chosen_segments = f_col1.multiselect(
+        "Filter by Source Type",
+        available_segments,
+        default=available_segments,
+        key="tfidf_tab_segments",
+    )
+
+    valid_ts = tweet_df["created_at"].dropna()
+    if not valid_ts.empty:
+        min_dt = valid_ts.min().to_pydatetime()
+        max_dt = valid_ts.max().to_pydatetime()
+        if min_dt < max_dt:
+            start_dt, end_dt = f_col2.slider(
+                "Filter by Time Window",
+                min_value=min_dt,
+                max_value=max_dt,
+                value=(min_dt, max_dt),
+                format="YYYY-MM-DD HH:mm",
+                key="tfidf_tab_time_slider",
+            )
+            time_mask = tweet_df["created_at"].between(pd.Timestamp(start_dt), pd.Timestamp(end_dt))
+        else:
+            f_col2.info(f"Single timestamp in dataset: {min_dt:%Y-%m-%d %H:%M}")
+            time_mask = pd.Series(True, index=tweet_df.index)
+    else:
+        f_col2.warning("No timestamp column (`created_at` / `date`) detected in CSV; showing all rows.")
+        time_mask = pd.Series(True, index=tweet_df.index)
+
+    mat_filtered_df = tweet_df[tweet_df["segment"].isin(chosen_segments) & time_mask].copy()
+    if not valid_ts.empty:
+        mat_filtered_df = mat_filtered_df.sort_values("created_at", ascending=True)
+
+    if mat_filtered_df.empty:
+        st.warning("No tweets match the selected time window and source types.")
+    else:
+        def format_matrix_tweet_option(idx):
+            r = mat_filtered_df.loc[idx]
+            ts_str = r["created_at"].strftime("%Y-%m-%d %H:%M") if pd.notna(r["created_at"]) else "No timestamp"
+            return f"[{ts_str}] [{r['segment']}] ({r['tweet_id']}) {r['text'][:70]}..."
+
+        chosen_idx = st.selectbox(
+            f"Choose a Tweet ({len(mat_filtered_df):,} matching tweets)",
+            mat_filtered_df.index.tolist(),
+            format_func=format_matrix_tweet_option,
+            key="tfidf_tab_tweet_select",
+        )
+
+        m_row = mat_filtered_df.loc[chosen_idx]
+        m_en = str(m_row["english_text"]).strip() or translate_tweet(m_row["text"])
+        m_ts_display = m_row["created_at"].strftime("%Y-%m-%d %H:%M:%S") if pd.notna(m_row["created_at"]) else "N/A"
+
+        st.markdown(f"**Timestamp:** `{m_ts_display}` &nbsp;|&nbsp; **Source Type:** `{m_row['segment']}` (`{m_row['family']}`) &nbsp;|&nbsp; **Tweet ID:** `{m_row['tweet_id']}`")
+        t_col1, t_col2 = st.columns(2)
+        with t_col1:
+            st.markdown("**Complete Tweet (Spanish)**")
+            st.info(m_row["text"])
+        with t_col2:
+            st.markdown("**Complete Tweet (English Translation)**")
+            st.success(m_en)
+
+        weights_dict = m_row["term_weights"]
+        if weights_dict:
+            weights_df = (
+                pd.DataFrame([
+                    {"Term": k, "Theme": tema_de.get(k, "Unassigned"), "TF-IDF Weight": v}
+                    for k, v in weights_dict.items()
+                ])
+                .sort_values("TF-IDF Weight", ascending=False)
+                .reset_index(drop=True)
+            )
+            w_col1, w_col2 = st.columns([1, 1.3])
+            with w_col1:
+                st.markdown("**Term Weightings in Selected Tweet**")
+                st.dataframe(
+                    weights_df.style.format({"TF-IDF Weight": "{:.4f}"}),
+                    use_container_width=True,
+                    height=320,
+                )
+            with w_col2:
+                fig_w = px.bar(
+                    weights_df.iloc[::-1],
+                    x="TF-IDF Weight",
+                    y="Term",
+                    color="Theme",
+                    orientation="h",
+                    title="TF-IDF Term Weightings for Chosen Tweet",
+                )
+                fig_w.update_layout(height=340, margin=dict(l=10, r=10, t=40, b=10))
+                st.plotly_chart(fig_w, use_container_width=True)
+        else:
+            st.info("No non-zero TF-IDF terms remain for this tweet after stopword filtering.")
+
+        st.markdown("---")
+        st.subheader("TF-IDF Matrix (Filtered Tweets × Top Terms)")
+        mc1, mc2 = st.columns(2)
+        n_matrix_terms = mc1.slider("Number of Top Corpus Terms (Columns)", 10, 60, 25, key="tfidf_mat_cols")
+        max_matrix_rows = mc2.slider("Max Tweets Displayed in Matrix (Rows)", 10, 200, 50, key="tfidf_mat_rows")
+
+        top_term_names = term_df["term"].head(n_matrix_terms).tolist()
+        term_to_col = {t: idx for idx, t in enumerate(terms)}
+        col_indices = [term_to_col[t] for t in top_term_names if t in term_to_col]
+        valid_col_names = [terms[c] for c in col_indices]
+
+        # Ensure the chosen tweet is always included at the top of the displayed matrix slice
+        other_indices = [i for i in mat_filtered_df.index.tolist() if i != chosen_idx][: max(0, max_matrix_rows - 1)]
+        display_indices = [chosen_idx] + other_indices
+
+        sub_matrix = Xt_csr[display_indices][:, col_indices].toarray()
+        sub_meta = tweet_df.loc[display_indices]
+
+        matrix_df = pd.DataFrame(sub_matrix, columns=valid_col_names)
+        matrix_df.insert(0, "Time", sub_meta["created_at"].dt.strftime("%Y-%m-%d %H:%M").fillna("N/A").values)
+        matrix_df.insert(1, "Source Type", sub_meta["segment"].values)
+        matrix_df.insert(2, "Tweet (Spanish)", sub_meta["text"].str.slice(0, 90).values)
+        matrix_df.insert(3, "Tweet (English)", sub_meta["english_text"].str.slice(0, 90).values)
+
+        st.dataframe(
+            matrix_df.style.background_gradient(subset=valid_col_names, cmap="Blues", vmin=0.0).format({c: "{:.3f}" for c in valid_col_names}),
+            use_container_width=True,
+            height=450,
+        )
