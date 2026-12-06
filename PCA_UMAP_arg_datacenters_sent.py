@@ -6,6 +6,7 @@ import streamlit as st
 import spacy
 import plotly.express as px
 import plotly.graph_objects as go
+from deep_translator import GoogleTranslator
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.decomposition import PCA
 from sklearn.metrics.pairwise import cosine_similarity
@@ -26,6 +27,10 @@ tema_de = {t: tema for tema, lista in TEMAS.items() for t in lista}
 BASE_DIR = Path(__file__).resolve().parent
 default_csv = BASE_DIR / "dc_tweets_raw_rows.csv"
 uploaded_file = st.sidebar.file_uploader("Upload raw tweets CSV (optional)", type=["csv"])
+
+@st.cache_data
+def translate_tweet(text):
+    return GoogleTranslator(source="es", target="en").translate(text)
 
 @st.cache_data
 def load_and_compute_pca(file_source):
@@ -115,14 +120,20 @@ top_n = st.sidebar.slider("Top Corpus Terms (when unchecked)", 30, 300, 150, dis
 sel_themes = st.sidebar.multiselect("Filter Term Themes", term_df["Theme"].unique(), default=list(term_df["Theme"].unique()))
 
 sel_row = None
+translated_text = ""
 if selected_label:
     sel_id = selected_label.split("]")[0][1:]
     sel_row = tweet_df[tweet_df["tweet_id"] == sel_id].iloc[0]
+    translated_text = translate_tweet(sel_row["text"])
 
 ix, iy = int(pc_x[2]) - 1, int(pc_y[2]) - 1
 
 if sel_row is not None:
-    st.info(f"**Selected Tweet ({sel_row['segment']}):** {sel_row['text']}\n\n**TF-IDF Terms in Tweet:** {sel_row['top_tfidf_terms']}")
+    st.info(
+        f"**Selected Tweet ({sel_row['segment']}):** {sel_row['text']}\n\n"
+        f"**English Translation:** {translated_text}\n\n"
+        f"**TF-IDF Terms in Tweet:** {sel_row['top_tfidf_terms']}"
+    )
     if only_tweet_terms:
         tw_weights = sel_row["term_weights"]
         sub_terms = term_df[term_df["term"].isin(tw_weights.keys())].copy()
@@ -154,7 +165,7 @@ with tab1:
             marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
             text=["SELECTED TWEET"], textposition="bottom center",
             name="Selected Tweet (Scaled Projection)",
-            hovertext=f"Tweet: {sel_row['text']}<br>Terms: {sel_row['top_tfidf_terms']}"
+            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
         ))
     fig.add_hline(y=0, line_dash="dash", line_color="gray")
     fig.add_vline(x=0, line_dash="dash", line_color="gray")
@@ -172,7 +183,7 @@ with tab2:
             marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
             text=["SELECTED TWEET"], textposition="top center",
             name="Selected Tweet",
-            hovertext=f"Tweet: {sel_row['text']}<br>Terms: {sel_row['top_tfidf_terms']}"
+            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
         ))
     fig2.add_hline(y=0, line_dash="dash", line_color="gray")
     fig2.add_vline(x=0, line_dash="dash", line_color="gray")
