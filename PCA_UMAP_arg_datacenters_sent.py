@@ -392,4 +392,27 @@ with tab3:
             marker=dict(size=3, color="#D0D5DD", opacity=0.25),
             hoverinfo="skip",
         ))
-        fig3.add_trace(go
+        fig3.add_trace(go.Scatter3d(
+            x=fg_df["UMAP1"], y=fg_df["UMAP2"], z=fg_df["UMAP3"],
+            mode="markers",
+            name=f"{SEGMENT_LEGEND_LABELS[target_seg]} (n={len(fg_df)})",
+            marker=dict(size=5, color=SEGMENT_COLORS.get(target_seg, "#2E5BBA"), opacity=0.88),
+            customdata=np.stack([fg_df["family"], fg_df["segment"], fg_df["text"], fg_df["english_text"], fg_df["top_tfidf_terms"]], axis=-1),
+            hovertemplate="<b>%{customdata[0]} · %{customdata[1]}</b><br>%{customdata[2]}<br><i>%{customdata[3]}</i><br>Terms: %{customdata[4]}<extra></extra>",
+        ))
+        fig3.update_layout(
+            title=f"3D UMAP Spotlight: {SEGMENT_LEGEND_LABELS[target_seg]} (n={len(fg_df)})",
+            scene=dict(xaxis_title="UMAP1", yaxis_title="UMAP2", zaxis_title="UMAP3"),
+        )
+
+    if sel_row is not None:
+        fig3.add_trace(go.Scatter3d(
+            x=[sel_row["UMAP1"]], y=[sel_row["UMAP2"]], z=[sel_row["UMAP3"]],
+            mode="markers+text",
+            marker=dict(color="red", size=11, symbol="diamond", line=dict(width=2, color="black")),
+            text=["SELECTED TWEET"], textposition="top center",
+            name="Selected Tweet",
+            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
+        ))
+    fig3.update_layout(height=720, margin=dict(l=0, r=0, b=0, t=45))
+    st.plotly_chart(fig3, use_container_width=True)
