@@ -6,7 +6,7 @@ import streamlit as st
 import spacy
 import plotly.express as px
 import plotly.graph_objects as go
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.decomposition import PCA
 from sklearn.metrics.pairwise import cosine_similarity
@@ -28,9 +28,22 @@ BASE_DIR = Path(__file__).resolve().parent
 default_csv = BASE_DIR / "dc_tweets_raw_rows.csv"
 uploaded_file = st.sidebar.file_uploader("Upload raw tweets CSV (optional)", type=["csv"])
 
-@st.cache_data
+@st.cache_data(show_spinner=False)
 def translate_tweet(text):
-    return GoogleTranslator(source="es", target="en").translate(text)
+    clean_t = re.sub(r"https?://\S+", "", str(text)).strip()
+    if not clean_t:
+        return "[No translatable text]"
+    for translator in (
+        lambda t: MyMemoryTranslator(source="es-ES", target="en-US").translate(t[:500]),
+        lambda t: GoogleTranslator(source="es", target="en").translate(t),
+    ):
+        try:
+            res = translator(clean_t)
+            if res:
+                return res
+        except Exception:
+            continue
+    return "[Translation rate-limited by host IP — original Spanish shown above]"
 
 @st.cache_data
 def load_and_compute_pca(file_source):
