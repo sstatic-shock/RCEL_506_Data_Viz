@@ -23,7 +23,7 @@ TEMAS = {
 tema_de = {t: tema for tema, lista in TEMAS.items() for t in lista}
 
 @st.cache_data
-def load_and_compute_pca(csv_path="dc_tweets_raw_rows_3.csv"):
+def load_and_compute_pca(csv_path="dc_tweets_raw_rows.csv"):
     raw = pd.read_csv(csv_path)
     nlp = spacy.load("es_core_news_sm", disable=["parser", "ner"])
     my_stops = {"data","datar","center","centers","datacenter","datacenters","centro","centros","dato","datos","computo","argentina","argentino","argentinos","proyecto","ia","vo","vos","sos","https","http","co","t","amp","the","and","to","in","of","is","for","that","with","this","are","ano","anos"}
