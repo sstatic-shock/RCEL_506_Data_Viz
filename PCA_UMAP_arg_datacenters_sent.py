@@ -24,11 +24,7 @@ TEMAS = {
 tema_de = {t: tema for tema, lista in TEMAS.items() for t in lista}
 
 BASE_DIR = Path(__file__).resolve().parent
-candidates = [
-    BASE_DIR / "dc_tweets_raw_rows_2.csv",
-    BASE_DIR / "dc_tweets_raw_rows.csv",
-] + list(BASE_DIR.rglob("dc_tweets_raw*.csv"))
-default_csv = next((p for p in candidates if p.exists()), None)
+default_csv = BASE_DIR / "dc_tweets_raw_rows.csv"
 uploaded_file = st.sidebar.file_uploader("Upload raw tweets CSV (optional)", type=["csv"])
 
 @st.cache_data
@@ -78,106 +74,4 @@ def load_and_compute_pca(file_source):
         else:
             order = np.argsort(row.data)[::-1]
             top_terms_per_tweet.append(", ".join(f"{terms[row.indices[k]]} ({row.data[k]:.2f})" for k in order[:8]))
-            tweet_term_weights.append({terms[row.indices[k]]: float(row.data[k]) for k in order})
-
-    term_df = pd.DataFrame({
-        "term": terms, "mean_tfidf": mean_w,
-        "Theme": [tema_de.get(t, "Unassigned") for t in terms],
-        **{f"PC{i+1}": pca.components_[i] for i in range(5)}
-    }).sort_values("mean_tfidf", ascending=False)
-
-    tweet_df = pd.DataFrame({
-        "tweet_id": df["tweet_id"].astype(str),
-        "text": df["text"],
-        "segment": df["source_type"],
-        "top_tfidf_terms": top_terms_per_tweet,
-        "term_weights": tweet_term_weights,
-        **{f"PC{i+1}": Z[:, i] for i in range(5)}
-    })
-    return term_df, tweet_df, pca.explained_variance_ratio_, pca.singular_values_
-
-data_source = uploaded_file if uploaded_file is not None else default_csv
-if data_source is None:
-    st.error(f"No `dc_tweets_raw*.csv` found in `{BASE_DIR}`.")
-    st.stop()
-
-term_df, tweet_df, var_ratio, sing_vals = load_and_compute_pca(data_source)
-
-# Sidebar Controls
-pc_x = st.sidebar.selectbox("X-Axis Component", [f"PC{i}" for i in range(1, 6)], index=0)
-pc_y = st.sidebar.selectbox("Y-Axis Component", [f"PC{i}" for i in range(1, 6)], index=1)
-
-st.sidebar.markdown("---")
-st.sidebar.subheader("Inspect Specific Tweet")
-search_q = st.sidebar.text_input("Filter tweets by keyword", "")
-filtered_tweets = tweet_df[tweet_df["text"].str.contains(search_q, case=False, na=False)] if search_q else tweet_df
-tweet_options = [f"[{r.tweet_id}] {r.text[:65]}..." for _, r in filtered_tweets.iterrows()]
-selected_label = st.sidebar.selectbox("Select Tweet to Plot", tweet_options) if tweet_options else None
-
-only_tweet_terms = st.sidebar.checkbox("Show only terms in selected tweet", value=True)
-top_n = st.sidebar.slider("Top Corpus Terms (when unchecked)", 30, 300, 150, disabled=only_tweet_terms)
-sel_themes = st.sidebar.multiselect("Filter Term Themes", term_df["Theme"].unique(), default=list(term_df["Theme"].unique()))
-
-sel_row = None
-if selected_label:
-    sel_id = selected_label.split("]")[0][1:]
-    sel_row = tweet_df[tweet_df["tweet_id"] == sel_id].iloc[0]
-
-ix, iy = int(pc_x[2]) - 1, int(pc_y[2]) - 1
-
-if sel_row is not None:
-    st.info(f"**Selected Tweet ({sel_row['segment']}):** {sel_row['text']}\n\n**TF-IDF Terms in Tweet:** {sel_row['top_tfidf_terms']}")
-    if only_tweet_terms:
-        tw_weights = sel_row["term_weights"]
-        sub_terms = term_df[term_df["term"].isin(tw_weights.keys())].copy()
-        sub_terms["tweet_tfidf"] = sub_terms["term"].map(tw_weights)
-        size_col = "tweet_tfidf"
-    else:
-        sub_terms = term_df.head(top_n).copy()
-        size_col = "mean_tfidf"
-else:
-    sub_terms = term_df.head(top_n).copy()
-    size_col = "mean_tfidf"
-
-sub_terms = sub_terms[sub_terms["Theme"].isin(sel_themes)]
-
-tab1, tab2 = st.tabs(["Selected Tweet Terms & Position (PCA)", "All Tweets Score Map"])
-with tab1:
-    fig = px.scatter(
-        sub_terms, x=pc_x, y=pc_y, color="Theme", size=size_col, text="term",
-        hover_data={size_col: ":.4f", "mean_tfidf": ":.4f"},
-        labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
-        title=f"Terms in Selected Tweet & Projected Tweet Position ({pc_x} vs {pc_y})"
-    )
-    fig.update_traces(textposition="top center", textfont_size=11)
-    if sel_row is not None:
-        tx_scaled = sel_row[pc_x] / sing_vals[ix]
-        ty_scaled = sel_row[pc_y] / sing_vals[iy]
-        fig.add_trace(go.Scatter(
-            x=[tx_scaled], y=[ty_scaled], mode="markers+text",
-            marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
-            text=["SELECTED TWEET"], textposition="bottom center",
-            name="Selected Tweet (Scaled Projection)",
-            hovertext=f"Tweet: {sel_row['text']}<br>Terms: {sel_row['top_tfidf_terms']}"
-        ))
-    fig.add_hline(y=0, line_dash="dash", line_color="gray")
-    fig.add_vline(x=0, line_dash="dash", line_color="gray")
-    st.plotly_chart(fig, use_container_width=True)
-
-with tab2:
-    fig2 = px.scatter(
-        tweet_df, x=pc_x, y=pc_y, color="segment", hover_data=["text", "top_tfidf_terms"], opacity=0.45,
-        labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
-        title=f"Tweet Projections by Segment ({pc_x} vs {pc_y})"
-    )
-    if sel_row is not None:
-        fig2.add_trace(go.Scatter(
-            x=[sel_row[pc_x]], y=[sel_row[pc_y]], mode="markers+text",
-            marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
-            text=["SELECTED TWEET"], textposition="top center",
-            name="Selected Tweet",
-            hovertext=f"Tweet: {sel_row['text']}<br>Terms: {sel_row['top_tfidf_terms']}"
-        ))
-    fig2.add_hline(y=0, line_dash="dash", line_color="gray")
-    fig2.add_vline(x=0, line_dash="dash", line_color="gray")
-    st.plotly_chart(fig2, use_container_width=True)
+            tweet_term_weights.append({terms[row.indices[k]]: float(row.data[k]) for k
