@@ -46,23 +46,6 @@ def translate_tweet(text):
             continue
     return "[Translation rate-limited by host IP — original Spanish shown above]"
 
-@st.cache_data(show_spinner=False)
-def translate_term(term):
-    clean_term = str(term).replace("_", " ").strip()
-    if not clean_term:
-        return term
-    for translator in (
-        lambda t: MyMemoryTranslator(source="es-ES", target="en-US").translate(t),
-        lambda t: GoogleTranslator(source="es", target="en").translate(t),
-    ):
-        try:
-            res = translator(clean_term)
-            if res and not res.startswith("[Translation"):
-                return res.lower()
-        except Exception:
-            continue
-    return clean_term
-
 @st.cache_data
 def load_and_compute_pca(file_source):
     raw = pd.read_csv(file_source)
@@ -156,7 +139,6 @@ raw_df, term_df, tweet_df, Xt, var_ratio, sing_vals, n_pcs = load_and_compute_pc
 # 1. Sidebar Controls — Tweet Inspection & Term Filters
 st.sidebar.markdown("---")
 st.sidebar.subheader("Inspect Specific Tweet")
-translate_graphs = st.sidebar.checkbox("Translate TF-IDF terms & tweets on charts to English", value=False)
 search_q = st.sidebar.text_input("Filter tweets by keyword", "")
 filtered_tweets = tweet_df[tweet_df["text"].str.contains(search_q, case=False, na=False)] if search_q else tweet_df
 tweet_options = [f"[{r.tweet_id}] {r.text[:65]}..." for _, r in filtered_tweets.iterrows()]
@@ -213,6 +195,11 @@ if selected_label:
 ix, iy = int(pc_x[2:]) - 1, int(pc_y[2:]) - 1
 
 if sel_row is not None:
+    st.info(
+        f"**Selected Tweet ({sel_row['segment']}):** {sel_row['text']}\n\n"
+        f"**English Translation:** {translated_text}\n\n"
+        f"**TF-IDF Terms in Tweet:** {sel_row['top_tfidf_terms']}"
+    )
     if only_tweet_terms:
         tw_weights = sel_row["term_weights"]
         sub_terms = term_df[term_df["term"].isin(tw_weights.keys())].copy()
@@ -225,36 +212,7 @@ else:
     sub_terms = term_df.head(top_n).copy()
     size_col = "mean_tfidf"
 
-sub_terms = sub_terms[sub_terms["Theme"].isin(sel_themes)].copy()
-
-if translate_graphs:
-    sub_terms["term_en"] = sub_terms["term"].apply(translate_term)
-    term_label_col = "term_en"
-    tweet_df["chart_tweet_text"] = np.where(
-        tweet_df["english_text"].str.strip() != "",
-        tweet_df["english_text"],
-        tweet_df["text"],
-    )
-    def format_en_terms(weights_dict):
-        if not weights_dict:
-            return ""
-        top_items = sorted(weights_dict.items(), key=lambda x: x[1], reverse=True)[:8]
-        return ", ".join(f"{translate_term(k)} ({v:.2f})" for k, v in top_items)
-    tweet_df["chart_tfidf_terms"] = tweet_df["term_weights"].apply(format_en_terms)
-    sel_display_terms = format_en_terms(sel_row["term_weights"]) if sel_row is not None else ""
-else:
-    sub_terms["term_en"] = sub_terms["term"]
-    term_label_col = "term"
-    tweet_df["chart_tweet_text"] = tweet_df["text"]
-    tweet_df["chart_tfidf_terms"] = tweet_df["top_tfidf_terms"]
-    sel_display_terms = sel_row["top_tfidf_terms"] if sel_row is not None else ""
-
-if sel_row is not None:
-    st.info(
-        f"**Selected Tweet ({sel_row['segment']}):** {sel_row['text']}\n\n"
-        f"**English Translation:** {translated_text}\n\n"
-        f"**TF-IDF Terms in Tweet:** {sel_display_terms}"
-    )
+sub_terms = sub_terms[sub_terms["Theme"].isin(sel_themes)]
 
 tab1, tab2, tab3 = st.tabs([
     "Selected Tweet Terms & Position (PCA)",
@@ -268,8 +226,8 @@ with tab1:
         "alongside the selected tweet's scaled projection (red star) to show which vocabulary drives its position."
     )
     fig = px.scatter(
-        sub_terms, x=pc_x, y=pc_y, color="Theme", size=size_col, text=term_label_col,
-        hover_data={"term": True, "term_en": translate_graphs, size_col: ":.4f", "mean_tfidf": ":.4f"},
+        sub_terms, x=pc_x, y=pc_y, color="Theme", size=size_col, text="term",
+        hover_data={size_col: ":.4f", "mean_tfidf": ":.4f"},
         labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
         title=f"Terms in Selected Tweet & Projected Tweet Position ({pc_x} vs {pc_y})"
     )
@@ -282,7 +240,7 @@ with tab1:
             marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
             text=["SELECTED TWEET"], textposition="bottom center",
             name="Selected Tweet (Scaled Projection)",
-            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_display_terms}"
+            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
         ))
     fig.add_hline(y=0, line_dash="dash", line_color="gray")
     fig.add_vline(x=0, line_dash="dash", line_color="gray")
@@ -294,14 +252,8 @@ with tab2:
         "highlighting the selected tweet (red star) to show its position relative to the full corpus."
     )
     fig2 = px.scatter(
-        tweet_df, x=pc_x, y=pc_y, color="segment",
-        hover_data=["chart_tweet_text", "chart_tfidf_terms"], opacity=0.45,
-        labels={
-            pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)",
-            pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)",
-            "chart_tweet_text": "Tweet (EN)" if translate_graphs else "Tweet (ES)",
-            "chart_tfidf_terms": "TF-IDF Terms (EN)" if translate_graphs else "TF-IDF Terms (ES)",
-        },
+        tweet_df, x=pc_x, y=pc_y, color="segment", hover_data=["text", "english_text", "top_tfidf_terms"], opacity=0.45,
+        labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
         title=f"Tweet Projections by Segment ({pc_x} vs {pc_y})"
     )
     if sel_row is not None:
@@ -310,7 +262,7 @@ with tab2:
             marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
             text=["SELECTED TWEET"], textposition="top center",
             name="Selected Tweet",
-            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_display_terms}"
+            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
         ))
     fig2.add_hline(y=0, line_dash="dash", line_color="gray")
     fig2.add_vline(x=0, line_dash="dash", line_color="gray")
@@ -323,11 +275,7 @@ with tab3:
     )
     fig3 = px.scatter_3d(
         tweet_df, x="UMAP1", y="UMAP2", z="UMAP3", color="segment",
-        hover_data=["chart_tweet_text", "chart_tfidf_terms"], opacity=0.6,
-        labels={
-            "chart_tweet_text": "Tweet (EN)" if translate_graphs else "Tweet (ES)",
-            "chart_tfidf_terms": "TF-IDF Terms (EN)" if translate_graphs else "TF-IDF Terms (ES)",
-        },
+        hover_data=["text", "english_text", "top_tfidf_terms"], opacity=0.6,
         title=f"3D UMAP Tweet Manifold (n_neighbors={umap_neighbors}, min_dist={umap_min_dist})"
     )
     fig3.update_traces(marker=dict(size=4))
@@ -338,7 +286,7 @@ with tab3:
             marker=dict(color="red", size=11, symbol="diamond", line=dict(width=2, color="black")),
             text=["SELECTED TWEET"], textposition="top center",
             name="Selected Tweet",
-            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_display_terms}"
+            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
         ))
     fig3.update_layout(height=700, margin=dict(l=0, r=0, b=0, t=40))
     st.plotly_chart(fig3, use_container_width=True)
