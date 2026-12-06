@@ -137,7 +137,7 @@ pc_options = [f"PC{i}" for i in range(1, n_pcs + 1)]
 pc_x = st.sidebar.selectbox("X-Axis Component", pc_options, index=0)
 pc_y = st.sidebar.selectbox("Y-Axis Component", pc_options, index=1)
 
-# Sidebar Controls — 3D UMAP Manifold Tuning (Option B)
+# Sidebar Controls — 3D UMAP Manifold Tuning
 st.sidebar.markdown("---")
 st.sidebar.subheader("3D UMAP Manifold Controls")
 umap_neighbors = st.sidebar.slider("UMAP n_neighbors (Local vs Global)", 5, 50, 15, step=1)
@@ -196,6 +196,10 @@ tab1, tab2, tab3 = st.tabs([
 ])
 
 with tab1:
+    st.caption(
+        "Displays the PCA component loadings of the TF-IDF terms inside the selected tweet (or top corpus terms) "
+        "alongside the selected tweet's scaled projection (red star) to show which vocabulary drives its position."
+    )
     fig = px.scatter(
         sub_terms, x=pc_x, y=pc_y, color="Theme", size=size_col, text="term",
         hover_data={size_col: ":.4f", "mean_tfidf": ":.4f"},
@@ -218,6 +222,10 @@ with tab1:
     st.plotly_chart(fig, use_container_width=True)
 
 with tab2:
+    st.caption(
+        "Maps every deduplicated Spanish tweet across the selected PCA components colored by source segment, "
+        "highlighting the selected tweet (red star) to show its position relative to the full corpus."
+    )
     fig2 = px.scatter(
         tweet_df, x=pc_x, y=pc_y, color="segment", hover_data=["text", "top_tfidf_terms"], opacity=0.45,
         labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
@@ -236,6 +244,10 @@ with tab2:
     st.plotly_chart(fig2, use_container_width=True)
 
 with tab3:
+    st.caption(
+        "Projects all tweets into a non-linear 3D UMAP manifold using cosine similarity over TF-IDF vectors; "
+        "adjust n_neighbors and min_dist in the sidebar to inspect local vs. global semantic clusters."
+    )
     fig3 = px.scatter_3d(
         tweet_df, x="UMAP1", y="UMAP2", z="UMAP3", color="segment",
         hover_data=["text", "top_tfidf_terms"], opacity=0.6,
