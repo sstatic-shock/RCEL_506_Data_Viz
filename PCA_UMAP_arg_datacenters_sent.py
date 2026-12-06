@@ -25,6 +25,49 @@ TEMAS = {
 }
 tema_de = {t: tema for tema, lista in TEMAS.items() for t in lista}
 
+# Slide 40 Segment & Macro-Group Mapping
+SEGMENT_LABELS = {
+    "outlet_post": "News & Official Outlets",
+    "verified_opinion": "Verified Voices (≥2K)",
+    "general_public": "Independent Public",
+    "news_quote": "News Commentators",
+    "news_reply": "Direct News Replies",
+    "news_thread": "Comment-Section Debates",
+}
+
+AGENDA_SETTER_CODES = {"outlet_post", "verified_opinion"}
+
+FAMILY_COLORS = {
+    "Agenda-Setters": "#E8731A",
+    "Public Reaction": "#2E5BBA",
+}
+
+SEGMENT_COLORS = {
+    "News & Official Outlets": "#E8731A",
+    "Verified Voices (≥2K)": "#B84A08",
+    "Independent Public": "#3B71CA",
+    "News Commentators": "#6C9AE2",
+    "Direct News Replies": "#122B59",
+    "Comment-Section Debates": "#2E5BBA",
+}
+
+PCA_PLOT_CONFIG = {
+    "scrollZoom": True,
+    "displayModeBar": True,
+    "displaylogo": False,
+    "modeBarButtonsToAdd": ["zoomIn2d", "zoomOut2d", "autoScale2d", "resetScale2d"],
+}
+
+def apply_pca_nav_layout(fig_obj):
+    fig_obj.update_layout(
+        dragmode="pan",
+        hovermode="closest",
+        height=650,
+        xaxis=dict(fixedrange=False, showspikes=True, spikemode="across", spikesnap="cursor", spikethickness=1),
+        yaxis=dict(fixedrange=False, showspikes=True, spikemode="across", spikesnap="cursor", spikethickness=1),
+    )
+    return fig_obj
+
 BASE_DIR = Path(__file__).resolve().parent
 default_csv = BASE_DIR / "dc_tweets_raw_rows.csv"
 uploaded_file = st.sidebar.file_uploader("Upload raw tweets CSV (optional)", type=["csv"])
@@ -106,19 +149,22 @@ def load_and_compute_pca(file_source):
         **{f"PC{i+1}": pca.components_[i] for i in range(n_pcs)}
     }).sort_values("mean_tfidf", ascending=False)
 
+    raw_seg = df["source_type"].fillna("general_public").astype(str)
     tweet_df = pd.DataFrame({
         "tweet_id": df["tweet_id"].astype(str),
         "text": df["text"],
         "english_text": df["english_text"],
-        "segment": df["source_type"],
+        "segment_code": raw_seg,
+        "segment": raw_seg.map(SEGMENT_LABELS).fillna(raw_seg),
+        "family": np.where(raw_seg.isin(AGENDA_SETTER_CODES), "Agenda-Setters", "Public Reaction"),
         "top_tfidf_terms": top_terms_per_tweet,
         "term_weights": tweet_term_weights,
         **{f"PC{i+1}": Z[:, i] for i in range(n_pcs)}
     })
-    return raw, term_df, tweet_df, Xt, pca.explained_variance_ratio_, pca.singular_values_, n_pcs
+    return raw, term_df, tweet_df, Z, pca.explained_variance_ratio_, pca.singular_values_, n_pcs
 
-@st.cache_data(show_spinner="Computing 3D UMAP manifold...")
-def compute_umap_3d(_Xt, n_rows, n_neighbors=15, min_dist=0.1):
+@st.cache_data(show_spinner="Computing 3D UMAP manifold on 50 PCs...")
+def compute_umap_3d(_Z, n_rows, n_neighbors=15, min_dist=0.1):
     effective_neighbors = min(n_neighbors, max(2, n_rows - 1))
     reducer = UMAP(
         n_components=3,
@@ -127,14 +173,14 @@ def compute_umap_3d(_Xt, n_rows, n_neighbors=15, min_dist=0.1):
         metric="cosine",
         random_state=42,
     )
-    return reducer.fit_transform(_Xt)
+    return reducer.fit_transform(_Z)
 
 data_source = uploaded_file if uploaded_file is not None else default_csv
 if uploaded_file is None and not default_csv.exists():
     st.error(f"Missing `{default_csv}`. Commit `dc_tweets_raw_rows.csv` to the repository root or upload it in the sidebar.")
     st.stop()
 
-raw_df, term_df, tweet_df, Xt, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
+raw_df, term_df, tweet_df, Z, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
 
 # 1. Sidebar Controls — Tweet Inspection & Term Filters
 st.sidebar.markdown("---")
@@ -179,7 +225,7 @@ if st.sidebar.button("Generate & Download CSV with english_text"):
         mime="text/csv",
     )
 
-umap_coords = compute_umap_3d(Xt, len(tweet_df), n_neighbors=umap_neighbors, min_dist=umap_min_dist)
+umap_coords = compute_umap_3d(Z, len(tweet_df), n_neighbors=umap_neighbors, min_dist=umap_min_dist)
 tweet_df["UMAP1"] = umap_coords[:, 0]
 tweet_df["UMAP2"] = umap_coords[:, 1]
 tweet_df["UMAP3"] = umap_coords[:, 2]
@@ -196,7 +242,7 @@ ix, iy = int(pc_x[2:]) - 1, int(pc_y[2:]) - 1
 
 if sel_row is not None:
     st.info(
-        f"**Selected Tweet ({sel_row['segment']}):** {sel_row['text']}\n\n"
+        f"**Selected Tweet ({sel_row['family']} — {sel_row['segment']}):** {sel_row['text']}\n\n"
         f"**English Translation:** {translated_text}\n\n"
         f"**TF-IDF Terms in Tweet:** {sel_row['top_tfidf_terms']}"
     )
@@ -217,13 +263,13 @@ sub_terms = sub_terms[sub_terms["Theme"].isin(sel_themes)]
 tab1, tab2, tab3 = st.tabs([
     "Selected Tweet Terms & Position (PCA)",
     "All Tweets Score Map (PCA)",
-    "3D UMAP Tweet Manifold"
+    "3D UMAP: Agenda-Setters vs. Public Reaction"
 ])
 
 with tab1:
     st.caption(
-        "Displays the PCA component loadings of the TF-IDF terms inside the selected tweet (or top corpus terms) "
-        "alongside the selected tweet's scaled projection (red star) to show which vocabulary drives its position."
+        "Drag to pan and scroll to zoom across the PCA component loadings of the TF-IDF terms inside the selected tweet "
+        "(or top corpus terms) alongside the selected tweet's scaled projection (red star)."
     )
     fig = px.scatter(
         sub_terms, x=pc_x, y=pc_y, color="Theme", size=size_col, text="term",
@@ -244,17 +290,18 @@ with tab1:
         ))
     fig.add_hline(y=0, line_dash="dash", line_color="gray")
     fig.add_vline(x=0, line_dash="dash", line_color="gray")
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(apply_pca_nav_layout(fig), use_container_width=True, config=PCA_PLOT_CONFIG)
 
 with tab2:
     st.caption(
-        "Maps every deduplicated Spanish tweet across the selected PCA components colored by source segment, "
-        "highlighting the selected tweet (red star) to show its position relative to the full corpus."
+        "Drag to pan and scroll to zoom across every deduplicated Spanish tweet colored by Agenda-Setters vs. Public Reaction, "
+        "highlighting the selected tweet (red star) relative to the full corpus."
     )
     fig2 = px.scatter(
-        tweet_df, x=pc_x, y=pc_y, color="segment", hover_data=["text", "english_text", "top_tfidf_terms"], opacity=0.45,
+        tweet_df, x=pc_x, y=pc_y, color="family", color_discrete_map=FAMILY_COLORS,
+        hover_data=["segment", "text", "english_text", "top_tfidf_terms"], opacity=0.5,
         labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
-        title=f"Tweet Projections by Segment ({pc_x} vs {pc_y})"
+        title=f"Tweet Projections: Agenda-Setters vs. Public Reaction ({pc_x} vs {pc_y})"
     )
     if sel_row is not None:
         fig2.add_trace(go.Scatter(
@@ -266,19 +313,82 @@ with tab2:
         ))
     fig2.add_hline(y=0, line_dash="dash", line_color="gray")
     fig2.add_vline(x=0, line_dash="dash", line_color="gray")
-    st.plotly_chart(fig2, use_container_width=True)
+    st.plotly_chart(apply_pca_nav_layout(fig2), use_container_width=True, config=PCA_PLOT_CONFIG)
 
 with tab3:
-    st.caption(
-        "Projects all tweets into a non-linear 3D UMAP manifold using cosine similarity over TF-IDF vectors; "
-        "adjust n_neighbors and min_dist in the sidebar to inspect local vs. global semantic clusters."
+    col_info1, col_info2 = st.columns(2)
+    col_info1.info(
+        "**Agenda-Setters (Orange — 25%):** News & Official Outlets + Verified Voices (≥2K). "
+        "Investment, energy & RIGI terms dominate."
     )
-    fig3 = px.scatter_3d(
-        tweet_df, x="UMAP1", y="UMAP2", z="UMAP3", color="segment",
-        hover_data=["text", "english_text", "top_tfidf_terms"], opacity=0.6,
-        title=f"3D UMAP Tweet Manifold (n_neighbors={umap_neighbors}, min_dist={umap_min_dist})"
+    col_info2.info(
+        "**Public Reaction (Blue — 75%):** Independent Public, News Commentators, Direct News Replies & Comment-Section Debates. "
+        "Water, land & public pushback terms dominate."
     )
-    fig3.update_traces(marker=dict(size=4))
+
+    view_mode = st.radio(
+        "3D UMAP Display Mode (Slide 40 Comparison)",
+        [
+            "Agenda-Setters vs. Public Reaction (2 Families)",
+            "All 6 Voice Segments",
+            "Highlight Single Segment (Slide 40 Spotlight)",
+        ],
+        horizontal=True,
+    )
+
+    if view_mode == "Agenda-Setters vs. Public Reaction (2 Families)":
+        fig3 = px.scatter_3d(
+            tweet_df, x="UMAP1", y="UMAP2", z="UMAP3",
+            color="family", color_discrete_map=FAMILY_COLORS,
+            hover_data=["segment", "text", "english_text", "top_tfidf_terms"],
+            opacity=0.68,
+            title=f"3D UMAP (50 PCs): Agenda-Setters vs. Public Reaction (n_neighbors={umap_neighbors}, min_dist={umap_min_dist})"
+        )
+        fig3.update_traces(marker=dict(size=4))
+
+    elif view_mode == "All 6 Voice Segments":
+        fig3 = px.scatter_3d(
+            tweet_df, x="UMAP1", y="UMAP2", z="UMAP3",
+            color="segment", color_discrete_map=SEGMENT_COLORS,
+            category_orders={"segment": list(SEGMENT_LABELS.values())},
+            hover_data=["family", "text", "english_text", "top_tfidf_terms"],
+            opacity=0.72,
+            title=f"3D UMAP (50 PCs): All 6 Voice Segments (n_neighbors={umap_neighbors}, min_dist={umap_min_dist})"
+        )
+        fig3.update_traces(marker=dict(size=4))
+
+    else:
+        seg_counts = tweet_df["segment"].value_counts()
+        ordered_segs = [s for s in SEGMENT_LABELS.values() if s in seg_counts.index]
+        target_seg = st.selectbox(
+            "Select Voice Segment to Spotlight",
+            ordered_segs,
+            format_func=lambda s: f"{s} · n={seg_counts[s]}"
+        )
+        bg_df = tweet_df[tweet_df["segment"] != target_seg]
+        fg_df = tweet_df[tweet_df["segment"] == target_seg]
+
+        fig3 = go.Figure()
+        fig3.add_trace(go.Scatter3d(
+            x=bg_df["UMAP1"], y=bg_df["UMAP2"], z=bg_df["UMAP3"],
+            mode="markers",
+            name="Other Tweets (Background)",
+            marker=dict(size=3, color="#D0D5DD", opacity=0.25),
+            hoverinfo="skip",
+        ))
+        fig3.add_trace(go.Scatter3d(
+            x=fg_df["UMAP1"], y=fg_df["UMAP2"], z=fg_df["UMAP3"],
+            mode="markers",
+            name=f"{target_seg} (n={len(fg_df)})",
+            marker=dict(size=5, color=SEGMENT_COLORS.get(target_seg, "#2E5BBA"), opacity=0.88),
+            customdata=np.stack([fg_df["family"], fg_df["text"], fg_df["english_text"], fg_df["top_tfidf_terms"]], axis=-1),
+            hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]}<br><i>%{customdata[2]}</i><br>Terms: %{customdata[3]}<extra></extra>",
+        ))
+        fig3.update_layout(
+            title=f"3D UMAP Spotlight: {target_seg} (n={len(fg_df)})",
+            scene=dict(xaxis_title="UMAP1", yaxis_title="UMAP2", zaxis_title="UMAP3"),
+        )
+
     if sel_row is not None:
         fig3.add_trace(go.Scatter3d(
             x=[sel_row["UMAP1"]], y=[sel_row["UMAP2"]], z=[sel_row["UMAP3"]],
@@ -288,5 +398,5 @@ with tab3:
             name="Selected Tweet",
             hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
         ))
-    fig3.update_layout(height=700, margin=dict(l=0, r=0, b=0, t=40))
+    fig3.update_layout(height=720, margin=dict(l=0, r=0, b=0, t=45))
     st.plotly_chart(fig3, use_container_width=True)
