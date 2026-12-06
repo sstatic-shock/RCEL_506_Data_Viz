@@ -1,0 +1,154 @@
+import re, unicodedata
+import numpy as np
+import pandas as pd
+import streamlit as st
+import spacy
+import plotly.express as px
+import plotly.graph_objects as go
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.decomposition import PCA
+from sklearn.metrics.pairwise import cosine_similarity
+
+st.set_page_config(page_title="Argentina Data Center PCA", layout="wide")
+st.title("Argentina Data Center Sentiment — Interactive TF-IDF PCA Explorer")
+
+TEMAS = {
+    "AI & Technology": ["openai", "tecnologico", "infraestructura"],
+    "Energy & Resources": ["energia", "nuclear", "agua", "vaca_muerta", "energetico", "gas", "electrico", "capacidad", "recurso", "mega", "demanda", "generar", "sur_energy"],
+    "Economy & Investment": ["inversion", "millon", "empresa", "rigi", "super rigi", "desarrollo", "invertir", "plan", "dolares", "mercado", "mil"],
+    "Politics & Governance": ["milei", "gobierno", "presidente", "nacional"],
+    "Territory & Scope": ["patagonia", "mundo", "tierra", "global", "local", "futuro"],
+    "Actions & Other": ["construir", "venir", "instalar", "anunciar", "necesitar", "buscar", "super", "quedar", "querer", "convertir", "llegar"],
+}
+tema_de = {t: tema for tema, lista in TEMAS.items() for t in lista}
+
+@st.cache_data
+def load_and_compute_pca(csv_path="dc_tweets_raw_rows_3.csv"):
+    raw = pd.read_csv(csv_path)
+    nlp = spacy.load("es_core_news_sm", disable=["parser", "ner"])
+    my_stops = {"data","datar","center","centers","datacenter","datacenters","centro","centros","dato","datos","computo","argentina","argentino","argentinos","proyecto","ia","vo","vos","sos","https","http","co","t","amp","the","and","to","in","of","is","for","that","with","this","are","ano","anos"}
+    plain = lambda s: "".join(c for c in unicodedata.normalize("NFD", str(s).lower()) if unicodedata.category(c) != "Mn")
+    stops = {plain(w) for w in nlp.Defaults.stop_words} | my_stops
+    phrases = ["vaca muerta","rio negro","buenos aires","sierra grande","bahia blanca","tierra del fuego","sur energy","energia renovable","energias renovables"]
+    phrase_rx = [(re.compile(rf"\b{re.escape(p)}\b", re.I), p.replace(" ", "_")) for p in sorted(phrases, key=len, reverse=True)]
+    ia_rx = re.compile(r"\binteligencias?\s+artificial(?:es)?\b|\bartificial\s+intell?igence\b|\bi\.?\s?a\.?\b|\ba\.?\s?i\.?\b|\bai\b", re.I)
+
+    raw["visible"] = raw["text"].fillna("").apply(lambda t: re.sub(r"https?://\S+", "", t).strip())
+    df = raw[(raw["lang"] == "es") & (raw["visible"].str.len() >= 25)].drop_duplicates(subset=["visible"]).copy()
+
+    def clean(txt):
+        txt = ia_rx.sub(" IA ", re.sub(r"https?://\S+|@\w+|#|\b\d+\b", "", plain(txt)))
+        for rx, j in phrase_rx: txt = rx.sub(j, txt)
+        return " ".join(plain(t.lemma_.split()[0]) for t in nlp(txt) if (t.is_alpha or "_" in t.text) and plain(t.lemma_.split()[0]) not in stops)
+
+    df["text_clean"] = df["text"].apply(clean)
+    df = df[df["text_clean"].str.len() >= 30].reset_index(drop=True)
+
+    tfidf = TfidfVectorizer(ngram_range=(1, 2), min_df=3, max_df=0.8, sublinear_tf=True)
+    Xt_all = tfidf.fit_transform(df["text_clean"])
+    S = cosine_similarity(Xt_all)
+    np.fill_diagonal(S, 0)
+    keep = np.ones(S.shape[0], dtype=bool)
+    for j in range(S.shape[0]):
+        if (S[:j, j][keep[:j]] > 0.8).any(): keep[j] = False
+    df, Xt = df[keep].reset_index(drop=True), Xt_all[keep]
+
+    pca = PCA(n_components=50, random_state=42)
+    Z = pca.fit_transform(Xt.toarray())
+    terms = tfidf.get_feature_names_out()
+    mean_w = np.asarray(Xt.mean(axis=0)).ravel()
+
+    # Extract top TF-IDF terms per tweet for corroboration
+    Xt_csr = Xt.tocsr()
+    top_terms_per_tweet = []
+    for i in range(Xt_csr.shape[0]):
+        row = Xt_csr.getrow(i)
+        if row.nnz == 0:
+            top_terms_per_tweet.append("")
+        else:
+            order = np.argsort(row.data)[::-1][:8]
+            top_terms_per_tweet.append(", ".join(f"{terms[row.indices[k]]} ({row.data[k]:.2f})" for k in order))
+
+    term_df = pd.DataFrame({
+        "term": terms, "mean_tfidf": mean_w,
+        "Theme": [tema_de.get(t, "Unassigned") for t in terms],
+        **{f"PC{i+1}": pca.components_[i] for i in range(5)}
+    }).sort_values("mean_tfidf", ascending=False)
+
+    tweet_df = pd.DataFrame({
+        "tweet_id": df["tweet_id"].astype(str),
+        "text": df["text"],
+        "segment": df["source_type"],
+        "top_tfidf_terms": top_terms_per_tweet,
+        **{f"PC{i+1}": Z[:, i] for i in range(5)}
+    })
+    return term_df, tweet_df, pca.explained_variance_ratio_, pca.singular_values_
+
+term_df, tweet_df, var_ratio, sing_vals = load_and_compute_pca()
+
+# Sidebar Interactive Controls
+pc_x = st.sidebar.selectbox("X-Axis Component", [f"PC{i}" for i in range(1, 6)], index=0)
+pc_y = st.sidebar.selectbox("Y-Axis Component", [f"PC{i}" for i in range(1, 6)], index=1)
+top_n = st.sidebar.slider("Top TF-IDF Terms Plotted", 30, 300, 150)
+sel_themes = st.sidebar.multiselect("Filter Term Themes", term_df["Theme"].unique(), default=list(term_df["Theme"].unique()))
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("Inspect Specific Tweet")
+search_q = st.sidebar.text_input("Filter tweets by keyword", "")
+filtered_tweets = tweet_df[tweet_df["text"].str.contains(search_q, case=False, na=False)] if search_q else tweet_df
+tweet_options = [f"[{r.tweet_id}] {r.text[:65]}..." for _, r in filtered_tweets.iterrows()]
+selected_label = st.sidebar.selectbox("Select Tweet to Plot", tweet_options) if tweet_options else None
+
+sel_row = None
+if selected_label:
+    sel_id = selected_label.split("]")[0][1:]
+    sel_row = tweet_df[tweet_df["tweet_id"] == sel_id].iloc[0]
+
+sub_terms = term_df.head(top_n)
+sub_terms = sub_terms[sub_terms["Theme"].isin(sel_themes)]
+ix, iy = int(pc_x[2]) - 1, int(pc_y[2]) - 1
+
+if sel_row is not None:
+    st.info(f"**Selected Tweet ({sel_row['segment']}):** {sel_row['text']}\n\n**Top TF-IDF Terms:** {sel_row['top_tfidf_terms']}")
+
+tab1, tab2 = st.tabs(["TF-IDF Terms Loadings Map (Biplot Overlay)", "Tweets Score Map"])
+with tab1:
+    fig = px.scatter(
+        sub_terms, x=pc_x, y=pc_y, color="Theme", size="mean_tfidf", text="term",
+        hover_data={"mean_tfidf": ":.4f"},
+        labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
+        title=f"TF-IDF Term Loadings + Projected Tweet Position ({pc_x} vs {pc_y})"
+    )
+    fig.update_traces(textposition="top center", textfont_size=10)
+    if sel_row is not None:
+        # Scale tweet score Z / singular_value to match unit-norm eigenvector loading space
+        tx_scaled = sel_row[pc_x] / sing_vals[ix]
+        ty_scaled = sel_row[pc_y] / sing_vals[iy]
+        fig.add_trace(go.Scatter(
+            x=[tx_scaled], y=[ty_scaled], mode="markers+text",
+            marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
+            text=["SELECTED TWEET"], textposition="bottom center",
+            name="Selected Tweet (Scaled Projection)",
+            hovertext=f"Tweet: {sel_row['text']}<br>Terms: {sel_row['top_tfidf_terms']}"
+        ))
+    fig.add_hline(y=0, line_dash="dash", line_color="gray")
+    fig.add_vline(x=0, line_dash="dash", line_color="gray")
+    st.plotly_chart(fig, use_container_width=True)
+
+with tab2:
+    fig2 = px.scatter(
+        tweet_df, x=pc_x, y=pc_y, color="segment", hover_data=["text", "top_tfidf_terms"], opacity=0.45,
+        labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
+        title=f"Tweet Projections by Segment ({pc_x} vs {pc_y})"
+    )
+    if sel_row is not None:
+        fig2.add_trace(go.Scatter(
+            x=[sel_row[pc_x]], y=[sel_row[pc_y]], mode="markers+text",
+            marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
+            text=["SELECTED TWEET"], textposition="top center",
+            name="Selected Tweet",
+            hovertext=f"Tweet: {sel_row['text']}<br>Terms: {sel_row['top_tfidf_terms']}"
+        ))
+    fig2.add_hline(y=0, line_dash="dash", line_color="gray")
+    fig2.add_vline(x=0, line_dash="dash", line_color="gray")
+    st.plotly_chart(fig2, use_container_width=True)
