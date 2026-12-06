@@ -131,24 +131,7 @@ if uploaded_file is None and not default_csv.exists():
 
 term_df, tweet_df, Xt, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
 
-# Sidebar Controls — PCA Axes
-st.sidebar.subheader("PCA Axis Controls")
-pc_options = [f"PC{i}" for i in range(1, n_pcs + 1)]
-pc_x = st.sidebar.selectbox("X-Axis Component", pc_options, index=0)
-pc_y = st.sidebar.selectbox("Y-Axis Component", pc_options, index=1)
-
-# Sidebar Controls — 3D UMAP Manifold Tuning
-st.sidebar.markdown("---")
-st.sidebar.subheader("3D UMAP Manifold Controls")
-umap_neighbors = st.sidebar.slider("UMAP n_neighbors (Local vs Global)", 5, 50, 15, step=1)
-umap_min_dist = st.sidebar.slider("UMAP min_dist (Cluster Tightness)", 0.0, 0.99, 0.10, step=0.05)
-
-umap_coords = compute_umap_3d(Xt, len(tweet_df), n_neighbors=umap_neighbors, min_dist=umap_min_dist)
-tweet_df["UMAP1"] = umap_coords[:, 0]
-tweet_df["UMAP2"] = umap_coords[:, 1]
-tweet_df["UMAP3"] = umap_coords[:, 2]
-
-# Sidebar Controls — Tweet Inspection
+# 1. Sidebar Controls — Tweet Inspection & Term Filters (First)
 st.sidebar.markdown("---")
 st.sidebar.subheader("Inspect Specific Tweet")
 search_q = st.sidebar.text_input("Filter tweets by keyword", "")
@@ -159,6 +142,24 @@ selected_label = st.sidebar.selectbox("Select Tweet to Plot", tweet_options) if 
 only_tweet_terms = st.sidebar.checkbox("Show only terms in selected tweet", value=True)
 top_n = st.sidebar.slider("Top Corpus Terms (when unchecked)", 30, 300, 150, disabled=only_tweet_terms)
 sel_themes = st.sidebar.multiselect("Filter Term Themes", term_df["Theme"].unique(), default=list(term_df["Theme"].unique()))
+
+# 2. Sidebar Controls — PCA Axes
+st.sidebar.markdown("---")
+st.sidebar.subheader("PCA Axis Controls")
+pc_options = [f"PC{i}" for i in range(1, n_pcs + 1)]
+pc_x = st.sidebar.selectbox("X-Axis Component", pc_options, index=0)
+pc_y = st.sidebar.selectbox("Y-Axis Component", pc_options, index=1)
+
+# 3. Sidebar Controls — 3D UMAP Manifold Tuning
+st.sidebar.markdown("---")
+st.sidebar.subheader("3D UMAP Manifold Controls")
+umap_neighbors = st.sidebar.slider("UMAP n_neighbors (Local vs Global)", 5, 50, 15, step=1)
+umap_min_dist = st.sidebar.slider("UMAP min_dist (Cluster Tightness)", 0.0, 0.99, 0.10, step=0.05)
+
+umap_coords = compute_umap_3d(Xt, len(tweet_df), n_neighbors=umap_neighbors, min_dist=umap_min_dist)
+tweet_df["UMAP1"] = umap_coords[:, 0]
+tweet_df["UMAP2"] = umap_coords[:, 1]
+tweet_df["UMAP3"] = umap_coords[:, 2]
 
 sel_row = None
 translated_text = ""
