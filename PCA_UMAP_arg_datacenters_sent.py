@@ -10,9 +10,10 @@ from deep_translator import GoogleTranslator, MyMemoryTranslator
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.decomposition import PCA
 from sklearn.metrics.pairwise import cosine_similarity
+from umap import UMAP
 
-st.set_page_config(page_title="Argentina Data Center PCA", layout="wide")
-st.title("Argentina Data Center Sentiment — Interactive TF-IDF PCA Explorer")
+st.set_page_config(page_title="Argentina Data Center PCA & UMAP", layout="wide")
+st.title("Argentina Data Center Sentiment — Interactive TF-IDF PCA & 3D UMAP Explorer")
 
 TEMAS = {
     "AI & Technology": ["openai", "tecnologico", "infraestructura"],
@@ -109,20 +110,45 @@ def load_and_compute_pca(file_source):
         "term_weights": tweet_term_weights,
         **{f"PC{i+1}": Z[:, i] for i in range(n_pcs)}
     })
-    return term_df, tweet_df, pca.explained_variance_ratio_, pca.singular_values_, n_pcs
+    return term_df, tweet_df, Xt, pca.explained_variance_ratio_, pca.singular_values_, n_pcs
+
+@st.cache_data(show_spinner="Computing 3D UMAP manifold...")
+def compute_umap_3d(_Xt, n_rows, n_neighbors=15, min_dist=0.1):
+    effective_neighbors = min(n_neighbors, max(2, n_rows - 1))
+    reducer = UMAP(
+        n_components=3,
+        n_neighbors=effective_neighbors,
+        min_dist=min_dist,
+        metric="cosine",
+        random_state=42,
+    )
+    return reducer.fit_transform(_Xt)
 
 data_source = uploaded_file if uploaded_file is not None else default_csv
 if uploaded_file is None and not default_csv.exists():
     st.error(f"Missing `{default_csv}`. Commit `dc_tweets_raw_rows.csv` to the repository root or upload it in the sidebar.")
     st.stop()
 
-term_df, tweet_df, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
+term_df, tweet_df, Xt, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
 
-# Sidebar Controls
+# Sidebar Controls — PCA Axes
+st.sidebar.subheader("PCA Axis Controls")
 pc_options = [f"PC{i}" for i in range(1, n_pcs + 1)]
 pc_x = st.sidebar.selectbox("X-Axis Component", pc_options, index=0)
 pc_y = st.sidebar.selectbox("Y-Axis Component", pc_options, index=1)
 
+# Sidebar Controls — 3D UMAP Manifold Tuning (Option B)
+st.sidebar.markdown("---")
+st.sidebar.subheader("3D UMAP Manifold Controls")
+umap_neighbors = st.sidebar.slider("UMAP n_neighbors (Local vs Global)", 5, 50, 15, step=1)
+umap_min_dist = st.sidebar.slider("UMAP min_dist (Cluster Tightness)", 0.0, 0.99, 0.10, step=0.05)
+
+umap_coords = compute_umap_3d(Xt, len(tweet_df), n_neighbors=umap_neighbors, min_dist=umap_min_dist)
+tweet_df["UMAP1"] = umap_coords[:, 0]
+tweet_df["UMAP2"] = umap_coords[:, 1]
+tweet_df["UMAP3"] = umap_coords[:, 2]
+
+# Sidebar Controls — Tweet Inspection
 st.sidebar.markdown("---")
 st.sidebar.subheader("Inspect Specific Tweet")
 search_q = st.sidebar.text_input("Filter tweets by keyword", "")
@@ -163,7 +189,12 @@ else:
 
 sub_terms = sub_terms[sub_terms["Theme"].isin(sel_themes)]
 
-tab1, tab2 = st.tabs(["Selected Tweet Terms & Position (PCA)", "All Tweets Score Map"])
+tab1, tab2, tab3 = st.tabs([
+    "Selected Tweet Terms & Position (PCA)",
+    "All Tweets Score Map (PCA)",
+    "3D UMAP Tweet Manifold"
+])
+
 with tab1:
     fig = px.scatter(
         sub_terms, x=pc_x, y=pc_y, color="Theme", size=size_col, text="term",
@@ -203,3 +234,22 @@ with tab2:
     fig2.add_hline(y=0, line_dash="dash", line_color="gray")
     fig2.add_vline(x=0, line_dash="dash", line_color="gray")
     st.plotly_chart(fig2, use_container_width=True)
+
+with tab3:
+    fig3 = px.scatter_3d(
+        tweet_df, x="UMAP1", y="UMAP2", z="UMAP3", color="segment",
+        hover_data=["text", "top_tfidf_terms"], opacity=0.6,
+        title=f"3D UMAP Tweet Manifold (n_neighbors={umap_neighbors}, min_dist={umap_min_dist})"
+    )
+    fig3.update_traces(marker=dict(size=4))
+    if sel_row is not None:
+        fig3.add_trace(go.Scatter3d(
+            x=[sel_row["UMAP1"]], y=[sel_row["UMAP2"]], z=[sel_row["UMAP3"]],
+            mode="markers+text",
+            marker=dict(color="red", size=11, symbol="diamond", line=dict(width=2, color="black")),
+            text=["SELECTED TWEET"], textposition="top center",
+            name="Selected Tweet",
+            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
+        ))
+    fig3.update_layout(height=700, margin=dict(l=0, r=0, b=0, t=40))
+    st.plotly_chart(fig3, use_container_width=True)
