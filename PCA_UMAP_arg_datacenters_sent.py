@@ -449,7 +449,8 @@ with tab2:
 with tab3:
     st.caption(
         "Drag to pan and scroll to zoom across every deduplicated Spanish tweet colored by source segment, "
-        "highlighting the selected tweet (red star) to show its position relative to the full corpus."
+        "highlighting the selected tweet (red star) to show its position relative to the full corpus. "
+        "Click any segment label in the legend to toggle that segment on or off, or double-click a label to isolate it (double-click again to restore all segments)."
     )
     fig2 = px.scatter(
         tweet_df, x=pc_x, y=pc_y, color="segment",
@@ -467,9 +468,21 @@ with tab3:
         ))
     fig2.add_hline(y=0, line_dash="dash", line_color="gray")
     fig2.add_vline(x=0, line_dash="dash", line_color="gray")
-    st.plotly_chart(apply_pca_nav_layout(fig2), use_container_width=True, config=PCA_PLOT_CONFIG)
+    fig2 = apply_pca_nav_layout(fig2)
+    fig2.update_layout(
+        legend=dict(
+            font=dict(size=15),
+            title=dict(font=dict(size=16)),
+            itemsizing="constant",
+        )
+    )
+    st.plotly_chart(fig2, use_container_width=True, config=PCA_PLOT_CONFIG)
 
 with tab4:
+    st.caption(
+        "Drag to rotate/orbit, right-drag (or Shift+drag) to pan, and scroll to zoom along the UMAP1, UMAP2, and UMAP3 axes. "
+        "Click any legend label to toggle visibility or double-click to isolate a group."
+    )
     col_info1, col_info2 = st.columns(2)
     col_info1.info(
         "**Agenda-Setters (Warm Tones):** News & Official Outlets + Verified Voices (≥2K)."
@@ -546,7 +559,6 @@ with tab4:
         ))
         fig3.update_layout(
             title=f"3D UMAP Spotlight: {SEGMENT_LEGEND_LABELS[target_seg]} (n={len(fg_df)})",
-            scene=dict(xaxis_title="UMAP1", yaxis_title="UMAP2", zaxis_title="UMAP3"),
         )
 
     if sel_row is not None:
@@ -558,5 +570,29 @@ with tab4:
             name="Selected Tweet",
             hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
         ))
-    fig3.update_layout(height=720, margin=dict(l=0, r=0, b=0, t=45))
-    st.plotly_chart(fig3, use_container_width=True)
+
+    umap_plot_config = {
+        "scrollZoom": True,
+        "displayModeBar": True,
+        "displaylogo": False,
+        "modeBarButtonsToAdd": ["orbitRotation", "tableRotation", "pan3d", "zoom3d", "resetCameraDefault3d", "resetCameraLastSave3d"],
+    }
+    fig3.update_layout(
+        height=720,
+        margin=dict(l=0, r=0, b=0, t=45),
+        dragmode="orbit",
+        hovermode="closest",
+        uirevision="umap_3d_scene",
+        legend=dict(
+            font=dict(size=15),
+            title=dict(font=dict(size=16)),
+            itemsizing="constant",
+        ),
+        scene=dict(
+            dragmode="orbit",
+            xaxis=dict(title="UMAP1", showspikes=True, spikesides=True, spikethickness=1),
+            yaxis=dict(title="UMAP2", showspikes=True, spikesides=True, spikethickness=1),
+            zaxis=dict(title="UMAP3", showspikes=True, spikesides=True, spikethickness=1),
+        ),
+    )
+    st.plotly_chart(fig3, use_container_width=True, config=umap_plot_config)
