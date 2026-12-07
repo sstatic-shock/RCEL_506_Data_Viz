@@ -574,4 +574,63 @@ with tab4:
         target_seg = st.selectbox(
             "Select Voice Segment to Spotlight",
             ordered_segs,
-            format_func=lambda s: f"{SEGMENT_LEGEND_LABELS.get
+            format_func=lambda s: f"{SEGMENT_LEGEND_LABELS.get(s, s)} · n={seg_counts[s]}"
+        )
+        bg_df = tweet_df[tweet_df["segment"] != target_seg]
+        fg_df = tweet_df[tweet_df["segment"] == target_seg]
+        spotlight_label = SEGMENT_LEGEND_LABELS.get(target_seg, target_seg)
+
+        fig3.add_trace(go.Scatter3d(
+            x=bg_df["UMAP1"], y=bg_df["UMAP2"], z=bg_df["UMAP3"],
+            mode="markers",
+            name="Other Voices (Background)",
+            marker=dict(size=3, color="#D0D5DD", opacity=0.25),
+            hoverinfo="skip",
+        ))
+        fig3.add_trace(go.Scatter3d(
+            x=fg_df["UMAP1"], y=fg_df["UMAP2"], z=fg_df["UMAP3"],
+            mode="markers",
+            name=f"{spotlight_label} (n={len(fg_df)})",
+            marker=dict(size=5, color=SEGMENT_COLORS.get(target_seg, "#2E5BBA"), opacity=0.88),
+            customdata=np.stack([fg_df["family"], fg_df["segment"], fg_df["text"], fg_df["english_text"], fg_df["top_tfidf_terms"]], axis=-1),
+            hovertemplate="<b>%{customdata[0]} · %{customdata[1]}</b><br>%{customdata[2]}<br><i>%{customdata[3]}</i><br>Terms: %{customdata[4]}<extra></extra>",
+        ))
+        fig3.update_layout(
+            title=f"3D UMAP Spotlight: {spotlight_label} (n={len(fg_df)})",
+        )
+
+    if sel_row is not None:
+        fig3.add_trace(go.Scatter3d(
+            x=[sel_row["UMAP1"]], y=[sel_row["UMAP2"]], z=[sel_row["UMAP3"]],
+            mode="markers+text",
+            marker=dict(color="red", size=11, symbol="diamond", line=dict(width=2, color="black")),
+            text=["SELECTED TWEET"], textposition="top center",
+            name="Selected Tweet",
+            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
+        ))
+
+    umap_plot_config = {
+        "scrollZoom": True,
+        "displayModeBar": True,
+        "displaylogo": False,
+        "modeBarButtonsToAdd": ["orbitRotation", "tableRotation", "pan3d", "zoom3d", "resetCameraDefault3d", "resetCameraLastSave3d"],
+    }
+    fig3.update_layout(
+        height=720,
+        margin=dict(l=0, r=0, b=0, t=45),
+        dragmode="orbit",
+        hovermode="closest",
+        uirevision="umap_3d_scene",
+        legend=dict(
+            font=dict(size=15),
+            title=dict(font=dict(size=16)),
+            itemsizing="constant",
+        ),
+        scene=dict(
+            dragmode="orbit",
+            xaxis=dict(title="UMAP1", showspikes=True, spikesides=True, spikethickness=1),
+            yaxis=dict(title="UMAP2", showspikes=True, spikesides=True, spikethickness=1),
+            zaxis=dict(title="UMAP3", showspikes=True, spikesides=True, spikethickness=1),
+        ),
+    )
+    st.plotly_chart(fig3, use_container_width=True, config=umap_plot_config)
