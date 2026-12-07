@@ -50,7 +50,7 @@ The table below records each midterm critique and the change in this final versi
 
 **In Google Colab**
 
-1. Open the analysis notebook (in `notebooks/`) in Colab.
+1. Open `AI_Data_Centers_Argentina_Analysis.ipynb` (repo root) in Colab.
 2. Upload the raw tweets CSV from this repo to the session files.
 3. Run all cells. The setup cell installs `squarify`, `pysentimiento` and the Spanish spaCy model. Sentiment scoring is the slowest step (about 1 to 2 minutes on CPU).
 4. Tables and charts are written to the `outputs/` folder.
@@ -58,8 +58,8 @@ The table below records each midterm critique and the change in this final versi
 **Locally**
 
 ```
-pip install -r notebooks/requirements-notebook.txt
-jupyter notebook notebooks/
+pip install -r requirements-notebook.txt
+jupyter notebook AI_Data_Centers_Argentina_Analysis.ipynb
 ```
 
 Put the raw tweets CSV in the folder you launch from, or change `INPUT_FILE` in the setup cell. The Streamlit app runs with `pip install -r requirements.txt` and `streamlit run` on the app script in the repo root.
