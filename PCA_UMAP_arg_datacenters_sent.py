@@ -71,79 +71,49 @@ BASE_DIR = Path(__file__).resolve().parent
 default_csv = BASE_DIR / "dc_tweets_raw_rows.csv"
 uploaded_file = st.sidebar.file_uploader("Upload raw tweets CSV (optional)", type=["csv"])
 
+def _translate_single_chunk(chunk):
+    for fn in (
+        lambda t: GoogleTranslator(source="es", target="en").translate(t),
+        lambda t: MyMemoryTranslator(source="es-ES", target="en-US").translate(t[:480]),
+    ):
+        for attempt in range(3):
+            try:
+                res = fn(chunk)
+                if res and "MYMEMORY WARNING" not in res and res.strip().lower() != chunk.strip().lower():
+                    return res.strip()
+            except Exception:
+                time.sleep(0.8 * (attempt + 1))
+    return ""
+
 @st.cache_data(show_spinner=False)
 def translate_tweet(text):
     clean_t = re.sub(r"https?://\S+", "", str(text)).strip()
     if not clean_t:
         return "[No translatable text]"
-    chunks = [clean_t[i:i+4500] for i in range(0, len(clean_t), 4500)]
-    translated_chunks = []
-    for chunk in chunks:
-        translated_chunk = ""
-        for translator in (
-            lambda t: GoogleTranslator(source="es", target="en").translate(t),
-            lambda t: MyMemoryTranslator(source="es-ES", target="en-US").translate(t[:500]),
-        ):
-            try:
-                res = translator(chunk)
-                if res:
-                    translated_chunk = res
-                    break
-            except Exception:
-                continue
-        translated_chunks.append(translated_chunk if translated_chunk else chunk)
-    return " ".join(translated_chunks)
+    chunks = [clean_t[i:i+450] for i in range(0, len(clean_t), 450)]
+    out_chunks = [_translate_single_chunk(c) for c in chunks]
+    joined = " ".join(c for c in out_chunks if c).strip()
+    return joined if joined else "[Translation failed — retry or check network]"
 
-@st.cache_data(show_spinner="Batch translating dataset...")
+@st.cache_data(show_spinner="Translating unique tweets to English...")
 def batch_translate_series(text_series):
     cleaned = text_series.fillna("").apply(lambda t: re.sub(r"https?://\S+", "", str(t)).strip())
     unique_texts = [t for t in cleaned.unique().tolist() if t]
 
-    DELIM = "\n|||\n"
-    text_to_chunks = {}
-    all_unique_chunks = set()
-    for txt in unique_texts:
-        safe_txt = txt.replace("|||", " ")
-        chunks = [safe_txt[i:i+4500] for i in range(0, len(safe_txt), 4500)]
-        text_to_chunks[txt] = chunks
-        all_unique_chunks.update(chunks)
-
-    batches, cur_batch, cur_len = [], [], 0
-    for chk in all_unique_chunks:
-        if cur_len + len(chk) + len(DELIM) > 4500 and cur_batch:
-            batches.append(cur_batch)
-            cur_batch, cur_len = [], 0
-        cur_batch.append(chk)
-        cur_len += len(chk) + len(DELIM)
-    if cur_batch:
-        batches.append(cur_batch)
-
-    def _translate_batch(batch_list):
-        joined = DELIM.join(batch_list)
-        for attempt in range(3):
-            try:
-                res = GoogleTranslator(source="es", target="en").translate(joined)
-                parts = [p.strip() for p in res.split("|||")]
-                if len(parts) == len(batch_list) and all(parts):
-                    return dict(zip(batch_list, parts))
-            except Exception:
-                time.sleep(1.0 * (attempt + 1))
-        out = {}
-        for item in batch_list:
-            try:
-                out[item] = GoogleTranslator(source="es", target="en").translate(item) or item
-            except Exception:
-                out[item] = item
-        return out
+    text_to_chunks = {txt: [txt[i:i+450] for i in range(0, len(txt), 450)] for txt in unique_texts}
+    unique_chunks = list({c for chunks in text_to_chunks.values() for c in chunks})
 
     chunk_map = {}
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for fut in as_completed([pool.submit(_translate_batch, b) for b in batches]):
-            chunk_map.update(fut.result())
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = {pool.submit(_translate_single_chunk, c): c for c in unique_chunks}
+        for fut in as_completed(futures):
+            c = futures[fut]
+            chunk_map[c] = fut.result()
 
     full_map = {"": "[No translatable text]"}
     for orig_txt, chunks in text_to_chunks.items():
-        full_map[orig_txt] = " ".join(chunk_map.get(c, c) for c in chunks)
+        translated = " ".join(chunk_map.get(c, "") for c in chunks).strip()
+        full_map[orig_txt] = translated if translated else "[Translation failed]"
 
     return cleaned.map(full_map).fillna("[No translatable text]")
 
@@ -285,8 +255,10 @@ if "pretrans_df" not in st.session_state:
 
 if st.sidebar.button("Generate & Download CSV with english_text"):
     export_df = raw_df.copy()
-    missing_mask = export_df["english_text"].str.strip() == ""
-    export_df.loc[missing_mask, "english_text"] = batch_translate_series(export_df.loc[missing_mask, "text"])
+    is_dup_or_empty = (export_df["english_text"].str.strip() == "") | (
+        export_df["english_text"].str.strip() == export_df["text"].str.strip()
+    )
+    export_df.loc[is_dup_or_empty, "english_text"] = batch_translate_series(export_df.loc[is_dup_or_empty, "text"])
     st.session_state.pretrans_df = export_df
 
 if st.session_state.pretrans_df is not None:
@@ -312,7 +284,8 @@ if selected_label:
         sel_idx = matched_rows.index[0]
         sel_row = matched_rows.iloc[0]
         pre_en = str(sel_row["english_text"]).strip()
-        translated_text = pre_en if pre_en else translate_tweet(sel_row["text"])
+        is_valid_pre = bool(pre_en) and pre_en.lower() != str(sel_row["text"]).strip().lower()
+        translated_text = pre_en if is_valid_pre else translate_tweet(sel_row["text"])
 
 ix, iy = int(pc_x[2:]) - 1, int(pc_y[2:]) - 1
 
