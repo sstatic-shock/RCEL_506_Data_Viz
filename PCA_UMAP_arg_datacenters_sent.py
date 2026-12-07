@@ -183,13 +183,23 @@ if uploaded_file is None and not default_csv.exists():
 
 raw_df, term_df, tweet_df, Xt_csr, terms, Z, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
 
-# 1. Sidebar Controls — Tweet Inspection & Term Filters
+# 1. Sidebar Controls — Tweet Inspection, Source Type Filter & Term Controls
 st.sidebar.markdown("---")
 st.sidebar.subheader("Inspect Specific Tweet")
+available_segments = [s for s in SEGMENT_LABELS.values() if s in tweet_df["segment"].unique()]
+chosen_segments = st.sidebar.multiselect(
+    "Filter by Source Type",
+    available_segments,
+    default=available_segments,
+)
 search_q = st.sidebar.text_input("Filter tweets by keyword", "")
-filtered_tweets = tweet_df[tweet_df["text"].str.contains(search_q, case=False, na=False)] if search_q else tweet_df
-tweet_options = [f"[{r.tweet_id}] {r.text[:65]}..." for _, r in filtered_tweets.iterrows()]
-selected_label = st.sidebar.selectbox("Select Tweet to Plot", tweet_options) if tweet_options else None
+
+filtered_tweets = tweet_df[tweet_df["segment"].isin(chosen_segments)].copy()
+if search_q:
+    filtered_tweets = filtered_tweets[filtered_tweets["text"].str.contains(search_q, case=False, na=False)]
+
+tweet_options = [f"[{r.tweet_id}] [{r.segment}] {r.text[:60]}..." for _, r in filtered_tweets.iterrows()]
+selected_label = st.sidebar.selectbox("Select a Tweet", tweet_options) if tweet_options else None
 
 only_tweet_terms = st.sidebar.checkbox("Show only terms in selected tweet", value=True)
 top_n = st.sidebar.slider("Top Corpus Terms (when unchecked)", 30, 300, 150, disabled=only_tweet_terms)
@@ -241,12 +251,16 @@ tweet_df["UMAP2"] = umap_coords[:, 1]
 tweet_df["UMAP3"] = umap_coords[:, 2]
 
 sel_row = None
+sel_idx = None
 translated_text = ""
 if selected_label:
     sel_id = selected_label.split("]")[0][1:]
-    sel_row = tweet_df[tweet_df["tweet_id"] == sel_id].iloc[0]
-    pre_en = str(sel_row["english_text"]).strip()
-    translated_text = pre_en if pre_en else translate_tweet(sel_row["text"])
+    matched_rows = tweet_df[tweet_df["tweet_id"] == sel_id]
+    if not matched_rows.empty:
+        sel_idx = matched_rows.index[0]
+        sel_row = matched_rows.iloc[0]
+        pre_en = str(sel_row["english_text"]).strip()
+        translated_text = pre_en if pre_en else translate_tweet(sel_row["text"])
 
 ix, iy = int(pc_x[2:]) - 1, int(pc_y[2:]) - 1
 
@@ -274,6 +288,9 @@ sub_terms["Direction"] = np.where(
     np.where(sub_terms[pc_y] >= 0, f"-{pc_x} / +{pc_y}", f"-{pc_x} / -{pc_y}"),
 )
 
+# Gradient coloring within each directional quadrant based on radial loading magnitude
+sub_terms["Radial_Magnitude"] = np.hypot(sub_terms[pc_x], sub_terms[pc_y])
+
 tab1, tab2, tab3, tab4 = st.tabs([
     "TF-IDF Matrix & Tweet Inspector",
     "Selected Tweet Terms & Position (PCA)",
@@ -283,47 +300,23 @@ tab1, tab2, tab3, tab4 = st.tabs([
 
 with tab1:
     st.caption(
-        "Filter tweets by source type, inspect the complete original Spanish tweet with its English translation "
-        "and top 15 TF-IDF term weightings, and explore the TF-IDF matrix across matching tweets."
+        "Inspect the tweet chosen in the left panel with its source type, complete Spanish text, English translation, "
+        "top 15 TF-IDF term weightings, and the TF-IDF matrix across tweets matching the left panel's source-type filter."
     )
 
-    available_segments = [s for s in SEGMENT_LABELS.values() if s in tweet_df["segment"].unique()]
-    chosen_segments = st.multiselect(
-        "Filter by Source Type",
-        available_segments,
-        default=available_segments,
-        key="tfidf_tab_segments",
-    )
-
-    mat_filtered_df = tweet_df[tweet_df["segment"].isin(chosen_segments)].copy()
-
-    if mat_filtered_df.empty:
-        st.warning("No tweets match the selected source types.")
+    if sel_row is None:
+        st.warning("No tweets match the selected source types and keyword filter in the left panel.")
     else:
-        def format_matrix_tweet_option(idx):
-            r = mat_filtered_df.loc[idx]
-            return f"[{r['segment']}] ({r['tweet_id']}) {r['text'][:70]}..."
-
-        chosen_idx = st.selectbox(
-            f"Choose a Tweet ({len(mat_filtered_df):,} matching tweets)",
-            mat_filtered_df.index.tolist(),
-            format_func=format_matrix_tweet_option,
-            key="tfidf_tab_tweet_select",
-        )
-
-        m_row = mat_filtered_df.loc[chosen_idx]
-        m_en = str(m_row["english_text"]).strip() or translate_tweet(m_row["text"])
-
-        st.markdown(f"**Source Type:** `{m_row['segment']}` (`{m_row['family']}`) &nbsp;|&nbsp; **Tweet ID:** `{m_row['tweet_id']}`")
+        st.markdown(f"**Source Type:** `{sel_row['segment']}` (`{sel_row['family']}`) &nbsp;|&nbsp; **Tweet ID:** `{sel_row['tweet_id']}`")
         t_col1, t_col2 = st.columns(2)
         with t_col1:
             st.markdown("**Complete Tweet (Spanish)**")
-            st.info(m_row["text"])
+            st.info(sel_row["text"])
         with t_col2:
             st.markdown("**Complete Tweet (English Translation)**")
-            st.success(m_en)
+            st.success(translated_text)
 
-        weights_dict = m_row["term_weights"]
+        weights_dict = sel_row["term_weights"]
         if weights_dict:
             weights_df = (
                 pd.DataFrame([
@@ -366,8 +359,8 @@ with tab1:
         col_indices = [term_to_col[t] for t in top_term_names if t in term_to_col]
         valid_col_names = [terms[c] for c in col_indices]
 
-        other_indices = [i for i in mat_filtered_df.index.tolist() if i != chosen_idx][: max(0, max_matrix_rows - 1)]
-        display_indices = [chosen_idx] + other_indices
+        other_indices = [i for i in filtered_tweets.index.tolist() if i != sel_idx][: max(0, max_matrix_rows - 1)]
+        display_indices = [sel_idx] + other_indices
 
         sub_matrix = Xt_csr[display_indices][:, col_indices].toarray()
         sub_meta = tweet_df.loc[display_indices]
@@ -386,152 +379,51 @@ with tab1:
 with tab2:
     st.caption(
         "Drag to pan and scroll to zoom across the PCA component loadings of the TF-IDF terms inside the selected tweet "
-        "(or top corpus terms), color-coded by their directional quadrant across the selected PCs alongside the selected tweet's scaled projection (red star)."
+        "(or top corpus terms), colored along directional gradients across the selected PCs alongside the selected tweet's scaled projection (red star)."
     )
-    direction_colors = {
-        f"+{pc_x} / +{pc_y}": "#1D4ED8",
-        f"+{pc_x} / -{pc_y}": "#059669",
-        f"-{pc_x} / +{pc_y}": "#D97706",
-        f"-{pc_x} / -{pc_y}": "#DC2626",
+    direction_gradients = {
+        f"+{pc_x} / +{pc_y}": "Blues",
+        f"+{pc_x} / -{pc_y}": "Greens",
+        f"-{pc_x} / +{pc_y}": "Oranges",
+        f"-{pc_x} / -{pc_y}": "Reds",
     }
-    fig = px.scatter(
-        sub_terms,
-        x=pc_x,
-        y=pc_y,
-        color="Direction",
-        color_discrete_map=direction_colors,
-        size=size_col,
-        text="term",
-        hover_data={size_col: ":.4f", "mean_tfidf": ":.4f", pc_x: ":.4f", pc_y: ":.4f"},
-        labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
-        title=f"Terms in Selected Tweet & Projected Tweet Position ({pc_x} vs {pc_y})"
-    )
-    fig.update_traces(textposition="top center", textfont_size=11)
+
+    fig = go.Figure()
+    for direction_label, colorscale_name in direction_gradients.items():
+        q_df = sub_terms[sub_terms["Direction"] == direction_label]
+        if q_df.empty:
+            continue
+        max_size = sub_terms[size_col].max() if not sub_terms.empty and sub_terms[size_col].max() > 0 else 1.0
+        marker_sizes = np.clip((q_df[size_col] / max_size) * 26 + 8, 8, 34)
+        fig.add_trace(go.Scatter(
+            x=q_df[pc_x],
+            y=q_df[pc_y],
+            mode="markers+text",
+            name=direction_label,
+            text=q_df["term"],
+            textposition="top center",
+            textfont=dict(size=11),
+            marker=dict(
+                size=marker_sizes,
+                color=q_df["Radial_Magnitude"],
+                colorscale=colorscale_name,
+                cmin=0.0,
+                cmax=max(float(sub_terms["Radial_Magnitude"].max()), 1e-6),
+                line=dict(width=1, color="rgba(0,0,0,0.35)"),
+                showscale=False,
+            ),
+            customdata=np.stack([q_df["Direction"], q_df[size_col], q_df["mean_tfidf"]], axis=-1),
+            hovertemplate=(
+                "<b>%{text}</b> (%{customdata[0]})<br>"
+                f"{pc_x}: %{{x:.4f}}<br>"
+                f"{pc_y}: %{{y:.4f}}<br>"
+                f"{size_col}: %{{customdata[1]:.4f}}<br>"
+                "mean_tfidf: %{customdata[2]:.4f}<extra></extra>"
+            ),
+        ))
+
     if sel_row is not None:
         tx_scaled = sel_row[pc_x] / sing_vals[ix]
         ty_scaled = sel_row[pc_y] / sing_vals[iy]
         fig.add_trace(go.Scatter(
-            x=[tx_scaled], y=[ty_scaled], mode="markers+text",
-            marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
-            text=["SELECTED TWEET"], textposition="bottom center",
-            name="Selected Tweet (Scaled Projection)",
-            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
-        ))
-    fig.add_hline(y=0, line_dash="dash", line_color="gray")
-    fig.add_vline(x=0, line_dash="dash", line_color="gray")
-    st.plotly_chart(apply_pca_nav_layout(fig), use_container_width=True, config=PCA_PLOT_CONFIG)
-
-with tab3:
-    st.caption(
-        "Drag to pan and scroll to zoom across every deduplicated Spanish tweet colored by source segment, "
-        "highlighting the selected tweet (red star) to show its position relative to the full corpus."
-    )
-    fig2 = px.scatter(
-        tweet_df, x=pc_x, y=pc_y, color="segment",
-        hover_data=["text", "english_text", "top_tfidf_terms"], opacity=0.45,
-        labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
-        title=f"Tweet Projections by Segment ({pc_x} vs {pc_y})"
-    )
-    if sel_row is not None:
-        fig2.add_trace(go.Scatter(
-            x=[sel_row[pc_x]], y=[sel_row[pc_y]], mode="markers+text",
-            marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
-            text=["SELECTED TWEET"], textposition="top center",
-            name="Selected Tweet",
-            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
-        ))
-    fig2.add_hline(y=0, line_dash="dash", line_color="gray")
-    fig2.add_vline(x=0, line_dash="dash", line_color="gray")
-    st.plotly_chart(apply_pca_nav_layout(fig2), use_container_width=True, config=PCA_PLOT_CONFIG)
-
-with tab4:
-    col_info1, col_info2 = st.columns(2)
-    col_info1.info(
-        "**Agenda-Setters (Warm Tones):** News & Official Outlets + Verified Voices (≥2K)."
-    )
-    col_info2.info(
-        "**Public Reaction (Cool Tones):** Independent Public, News Commentators, Direct News Replies & Comment-Section Debates."
-    )
-
-    view_mode = st.radio(
-        "3D UMAP Lexical Clustering View",
-        [
-            "All 6 Voices (Grouped by Agenda-Setters vs. Public Reaction)",
-            "Agenda-Setters vs. Public Reaction (2 Macro-Groups)",
-            "Spotlight Single Voice Segment",
-        ],
-        horizontal=True,
-    )
-
-    if view_mode == "All 6 Voices (Grouped by Agenda-Setters vs. Public Reaction)":
-        ordered_legend = [SEGMENT_LEGEND_LABELS[s] for s in SEGMENT_LABELS.values()]
-        legend_color_map = {
-            SEGMENT_LEGEND_LABELS[seg]: SEGMENT_COLORS[seg]
-            for seg in SEGMENT_LABELS.values()
-        }
-        fig3 = px.scatter_3d(
-            tweet_df, x="UMAP1", y="UMAP2", z="UMAP3",
-            color="segment_legend",
-            color_discrete_map=legend_color_map,
-            category_orders={"segment_legend": ordered_legend},
-            hover_data=["family", "segment", "text", "english_text", "top_tfidf_terms"],
-            opacity=0.72,
-            labels={"segment_legend": "Group · Voice Segment"},
-            title=f"3D UMAP (50 PCs): Vocabulary Clustering Across 6 Voices (n_neighbors={umap_neighbors}, min_dist={umap_min_dist})"
-        )
-        fig3.update_traces(marker=dict(size=4))
-
-    elif view_mode == "Agenda-Setters vs. Public Reaction (2 Macro-Groups)":
-        fig3 = px.scatter_3d(
-            tweet_df, x="UMAP1", y="UMAP2", z="UMAP3",
-            color="family", color_discrete_map=FAMILY_COLORS,
-            hover_data=["segment", "text", "english_text", "top_tfidf_terms"],
-            opacity=0.68,
-            labels={"family": "Macro-Group"},
-            title=f"3D UMAP (50 PCs): Agenda-Setters vs. Public Reaction (n_neighbors={umap_neighbors}, min_dist={umap_min_dist})"
-        )
-        fig3.update_traces(marker=dict(size=4))
-
-    else:
-        seg_counts = tweet_df["segment"].value_counts()
-        ordered_segs = [s for s in SEGMENT_LABELS.values() if s in seg_counts.index]
-        target_seg = st.selectbox(
-            "Select Voice Segment to Spotlight",
-            ordered_segs,
-            format_func=lambda s: f"{SEGMENT_LEGEND_LABELS[s]} · n={seg_counts[s]}"
-        )
-        bg_df = tweet_df[tweet_df["segment"] != target_seg]
-        fg_df = tweet_df[tweet_df["segment"] == target_seg]
-
-        fig3 = go.Figure()
-        fig3.add_trace(go.Scatter3d(
-            x=bg_df["UMAP1"], y=bg_df["UMAP2"], z=bg_df["UMAP3"],
-            mode="markers",
-            name="Other Voices (Background)",
-            marker=dict(size=3, color="#D0D5DD", opacity=0.25),
-            hoverinfo="skip",
-        ))
-        fig3.add_trace(go.Scatter3d(
-            x=fg_df["UMAP1"], y=fg_df["UMAP2"], z=fg_df["UMAP3"],
-            mode="markers",
-            name=f"{SEGMENT_LEGEND_LABELS[target_seg]} (n={len(fg_df)})",
-            marker=dict(size=5, color=SEGMENT_COLORS.get(target_seg, "#2E5BBA"), opacity=0.88),
-            customdata=np.stack([fg_df["family"], fg_df["segment"], fg_df["text"], fg_df["english_text"], fg_df["top_tfidf_terms"]], axis=-1),
-            hovertemplate="<b>%{customdata[0]} · %{customdata[1]}</b><br>%{customdata[2]}<br><i>%{customdata[3]}</i><br>Terms: %{customdata[4]}<extra></extra>",
-        ))
-        fig3.update_layout(
-            title=f"3D UMAP Spotlight: {SEGMENT_LEGEND_LABELS[target_seg]} (n={len(fg_df)})",
-            scene=dict(xaxis_title="UMAP1", yaxis_title="UMAP2", zaxis_title="UMAP3"),
-        )
-
-    if sel_row is not None:
-        fig3.add_trace(go.Scatter3d(
-            x=[sel_row["UMAP1"]], y=[sel_row["UMAP2"]], z=[sel_row["UMAP3"]],
-            mode="markers+text",
-            marker=dict(color="red", size=11, symbol="diamond", line=dict(width=2, color="black")),
-            text=["SELECTED TWEET"], textposition="top center",
-            name="Selected Tweet",
-            hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
-        ))
-    fig3.update_layout(height=720, margin=dict(l=0, r=0, b=0, t=45))
-    st.plotly_chart(fig3, use_container_width=True)
+            x=[tx_scaled], y=[ty_scaled], mode="markers+
