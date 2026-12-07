@@ -449,20 +449,55 @@ with tab2:
 with tab3:
     st.caption(
         "Drag to pan and scroll to zoom across every deduplicated Spanish tweet colored by source segment, "
-        "highlighting the selected tweet (red star) to show its position relative to the full corpus. "
+        "alongside each segment's average PCA position (diamond centroids) and the selected tweet (red star). "
         "Click any segment label in the legend to toggle that segment on or off, or double-click a label to isolate it (double-click again to restore all segments)."
     )
     fig2 = px.scatter(
         tweet_df, x=pc_x, y=pc_y, color="segment",
-        hover_data=["text", "english_text", "top_tfidf_terms"], opacity=0.45,
+        color_discrete_map=SEGMENT_COLORS,
+        hover_data=["text", "english_text", "top_tfidf_terms"], opacity=0.35,
         labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
-        title=f"Tweet Projections by Segment ({pc_x} vs {pc_y})"
+        title=f"Tweet Projections & Average Segment Positions ({pc_x} vs {pc_y})"
     )
+
+    seg_means = (
+        tweet_df.groupby(["segment", "family"], as_index=False)
+        .agg(
+            mean_x=(pc_x, "mean"),
+            mean_y=(pc_y, "mean"),
+            tweet_count=("tweet_id", "count"),
+        )
+    )
+    for _, srow in seg_means.iterrows():
+        seg_name = srow["segment"]
+        fig2.add_trace(go.Scatter(
+            x=[srow["mean_x"]],
+            y=[srow["mean_y"]],
+            mode="markers+text",
+            marker=dict(
+                color=SEGMENT_COLORS.get(seg_name, "#111827"),
+                size=16,
+                symbol="diamond",
+                line=dict(width=2, color="black"),
+            ),
+            text=[f"Avg: {seg_name}"],
+            textposition="top center",
+            textfont=dict(size=12, color="black"),
+            name=f"Avg Position · {seg_name}",
+            legendgroup=seg_name,
+            hovertemplate=(
+                f"<b>Average Position: {seg_name}</b> ({srow['family']})<br>"
+                f"Tweets (n): {srow['tweet_count']:,}<br>"
+                f"Mean {pc_x}: {srow['mean_x']:.4f}<br>"
+                f"Mean {pc_y}: {srow['mean_y']:.4f}<extra></extra>"
+            ),
+        ))
+
     if sel_row is not None:
         fig2.add_trace(go.Scatter(
             x=[sel_row[pc_x]], y=[sel_row[pc_y]], mode="markers+text",
             marker=dict(color="red", size=18, symbol="star", line=dict(width=1.5, color="black")),
-            text=["SELECTED TWEET"], textposition="top center",
+            text=["SELECTED TWEET"], textposition="bottom center",
             name="Selected Tweet",
             hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
         ))
