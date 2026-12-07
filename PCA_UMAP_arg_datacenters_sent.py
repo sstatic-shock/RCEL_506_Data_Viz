@@ -377,7 +377,8 @@ with tab1:
 with tab2:
     st.caption(
         "Drag to pan and scroll to zoom across the PCA component loadings of the TF-IDF terms inside the selected tweet "
-        "(or top corpus terms), colored from light to dark by distance along each directional quadrant alongside the selected tweet's scaled projection (red star)."
+        "(or top corpus terms), colored from light to dark by distance along each directional quadrant alongside the selected tweet's scaled projection (red star). "
+        "You can change the orthogonal PC to PC1 (as well as the X-axis PC) using the PCA Axis Controls in the sidebar."
     )
     direction_scales = {
         f"+{pc_x} / +{pc_y}": ([[0.0, "#BFDBFE"], [0.5, "#3B82F6"], [1.0, "#1E3A8A"]], "#2563EB"),
