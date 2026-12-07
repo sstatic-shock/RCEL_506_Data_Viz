@@ -287,8 +287,6 @@ sub_terms["Direction"] = np.where(
     np.where(sub_terms[pc_y] >= 0, f"+{pc_x} / +{pc_y}", f"+{pc_x} / -{pc_y}"),
     np.where(sub_terms[pc_y] >= 0, f"-{pc_x} / +{pc_y}", f"-{pc_x} / -{pc_y}"),
 )
-
-# Gradient coloring within each directional quadrant based on radial loading magnitude
 sub_terms["Radial_Magnitude"] = np.hypot(sub_terms[pc_x], sub_terms[pc_y])
 
 tab1, tab2, tab3, tab4 = st.tabs([
@@ -379,46 +377,52 @@ with tab1:
 with tab2:
     st.caption(
         "Drag to pan and scroll to zoom across the PCA component loadings of the TF-IDF terms inside the selected tweet "
-        "(or top corpus terms), colored along directional gradients across the selected PCs alongside the selected tweet's scaled projection (red star)."
+        "(or top corpus terms), colored from light to dark by distance along each directional quadrant alongside the selected tweet's scaled projection (red star)."
     )
-    direction_gradients = {
-        f"+{pc_x} / +{pc_y}": "Blues",
-        f"+{pc_x} / -{pc_y}": "Greens",
-        f"-{pc_x} / +{pc_y}": "Oranges",
-        f"-{pc_x} / -{pc_y}": "Reds",
+    # Custom light-to-dark colorscales for each directional quadrant (avoiding near-white extremes for readability)
+    direction_scales = {
+        f"+{pc_x} / +{pc_y}": ([[0.0, "#BFDBFE"], [0.5, "#3B82F6"], [1.0, "#1E3A8A"]], "#2563EB"),
+        f"+{pc_x} / -{pc_y}": ([[0.0, "#A7F3D0"], [0.5, "#10B981"], [1.0, "#064E3B"]], "#059669"),
+        f"-{pc_x} / +{pc_y}": ([[0.0, "#FDE68A"], [0.5, "#F59E0B"], [1.0, "#78350F"]], "#D97706"),
+        f"-{pc_x} / -{pc_y}": ([[0.0, "#FECACA"], [0.5, "#EF4444"], [1.0, "#7F1D1D"]], "#DC2626"),
     }
 
     fig = go.Figure()
-    for direction_label, colorscale_name in direction_gradients.items():
-        q_df = sub_terms[sub_terms["Direction"] == direction_label]
+    max_size = sub_terms[size_col].max() if not sub_terms.empty and sub_terms[size_col].max() > 0 else 1.0
+
+    for direction_label, (colorscale_stops, legend_swatch) in direction_scales.items():
+        q_df = sub_terms[sub_terms["Direction"] == direction_label].copy()
         if q_df.empty:
             continue
-        max_size = sub_terms[size_col].max() if not sub_terms.empty and sub_terms[size_col].max() > 0 else 1.0
+        q_max_mag = max(float(q_df["Radial_Magnitude"].max()), 1e-6)
+        q_norm_mag = q_df["Radial_Magnitude"] / q_max_mag
         marker_sizes = np.clip((q_df[size_col] / max_size) * 26 + 8, 8, 34)
+
         fig.add_trace(go.Scatter(
             x=q_df[pc_x],
             y=q_df[pc_y],
             mode="markers+text",
-            name=direction_label,
+            name=f"{direction_label} (Light → Dark)",
             text=q_df["term"],
             textposition="top center",
             textfont=dict(size=11),
             marker=dict(
                 size=marker_sizes,
-                color=q_df["Radial_Magnitude"],
-                colorscale=colorscale_name,
+                color=q_norm_mag,
+                colorscale=colorscale_stops,
                 cmin=0.0,
-                cmax=max(float(sub_terms["Radial_Magnitude"].max()), 1e-6),
+                cmax=1.0,
                 line=dict(width=1, color="rgba(0,0,0,0.35)"),
                 showscale=False,
             ),
-            customdata=np.stack([q_df["Direction"], q_df[size_col], q_df["mean_tfidf"]], axis=-1),
+            customdata=np.stack([q_df["Direction"], q_df["Radial_Magnitude"], q_df[size_col], q_df["mean_tfidf"]], axis=-1),
             hovertemplate=(
                 "<b>%{text}</b> (%{customdata[0]})<br>"
                 f"{pc_x}: %{{x:.4f}}<br>"
                 f"{pc_y}: %{{y:.4f}}<br>"
-                f"{size_col}: %{{customdata[1]:.4f}}<br>"
-                "mean_tfidf: %{customdata[2]:.4f}<extra></extra>"
+                "Distance along direction: %{customdata[1]:.4f}<br>"
+                f"{size_col}: %{{customdata[2]:.4f}}<br>"
+                "mean_tfidf: %{customdata[3]:.4f}<extra></extra>"
             ),
         ))
 
@@ -439,7 +443,7 @@ with tab2:
         title=f"Terms in Selected Tweet & Projected Tweet Position ({pc_x} vs {pc_y})",
         xaxis_title=f"{pc_x} ({var_ratio[ix]:.2%} var)",
         yaxis_title=f"{pc_y} ({var_ratio[iy]:.2%} var)",
-        legend_title_text="Direction Gradient",
+        legend_title_text="Quadrant Direction Gradient",
     )
     st.plotly_chart(apply_pca_nav_layout(fig), use_container_width=True, config=PCA_PLOT_CONFIG)
 
