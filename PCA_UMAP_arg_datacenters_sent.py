@@ -482,7 +482,7 @@ with tab3:
             ),
             text=[f"Avg: {seg_name}"],
             textposition="top center",
-            textfont=dict(size=12, color="black"),
+            textfont=dict(size=12, color="white"),
             name=f"Avg Position · {seg_name}",
             hovertemplate=(
                 f"<b>Average Position: {seg_name}</b> ({srow['family']})<br>"
