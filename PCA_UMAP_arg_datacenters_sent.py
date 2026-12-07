@@ -106,6 +106,30 @@ def translate_tweet(text):
     joined = " ".join(c for c in out_chunks if c).strip()
     return joined if joined else "[Translation blocked on cloud IP — pre-translate CSV locally]"
 
+@st.cache_data(show_spinner="Translating TF-IDF vocabulary...")
+def translate_tfidf_terms(term_list):
+    unique_terms = [str(t) for t in dict.fromkeys(term_list) if str(t).strip()]
+    query_map = {t: t.replace("_", " ") for t in unique_terms}
+    unique_queries = list(set(query_map.values()))
+
+    translated_queries = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {pool.submit(_translate_single_chunk, q): q for q in unique_queries}
+        for fut in as_completed(futures):
+            q = futures[fut]
+            res = fut.result()
+            translated_queries[q] = res.lower() if res else q
+
+    term_display = {}
+    for orig_t in unique_terms:
+        q = query_map[orig_t]
+        en_t = translated_queries.get(q, q).strip()
+        if en_t and en_t.lower() != orig_t.lower() and en_t.lower() != q.lower():
+            term_display[orig_t] = f"{orig_t} / {en_t}"
+        else:
+            term_display[orig_t] = orig_t
+    return term_display
+
 @st.cache_data
 def load_and_compute_pca(file_source):
     raw = pd.read_csv(file_source)
@@ -147,6 +171,8 @@ def load_and_compute_pca(file_source):
     terms = tfidf.get_feature_names_out()
     mean_w = np.asarray(Xt.mean(axis=0)).ravel()
 
+    term_labels_map = translate_tfidf_terms(terms.tolist())
+
     Xt_csr = Xt.tocsr()
     top_terms_per_tweet = []
     tweet_term_weights = []
@@ -157,11 +183,14 @@ def load_and_compute_pca(file_source):
             tweet_term_weights.append({})
         else:
             order = np.argsort(row.data)[::-1]
-            top_terms_per_tweet.append(", ".join(f"{terms[row.indices[k]]} ({row.data[k]:.2f})" for k in order[:8]))
+            top_terms_per_tweet.append(
+                ", ".join(f"{term_labels_map.get(terms[row.indices[k]], terms[row.indices[k]])} ({row.data[k]:.2f})" for k in order[:8])
+            )
             tweet_term_weights.append({terms[row.indices[k]]: float(row.data[k]) for k in order})
 
     term_df = pd.DataFrame({
         "term": terms,
+        "term_display": [term_labels_map.get(t, t) for t in terms],
         "mean_tfidf": mean_w,
         **{f"PC{i+1}": pca.components_[i] for i in range(n_pcs)}
     }).sort_values("mean_tfidf", ascending=False)
@@ -181,7 +210,7 @@ def load_and_compute_pca(file_source):
         "term_weights": tweet_term_weights,
         **{f"PC{i+1}": Z[:, i] for i in range(n_pcs)}
     })
-    return raw, term_df, tweet_df, Xt_csr, terms, Z, pca.explained_variance_ratio_, pca.singular_values_, n_pcs
+    return raw, term_df, tweet_df, Xt_csr, terms, term_labels_map, Z, pca.explained_variance_ratio_, pca.singular_values_, n_pcs
 
 @st.cache_data(show_spinner="Computing 3D UMAP manifold on 50 PCs...")
 def compute_umap_3d(_Z, n_rows, n_neighbors=15, min_dist=0.1):
@@ -199,7 +228,7 @@ if not default_csv.exists():
     st.error(f"Missing `{default_csv}`. Commit `dc_tweets_raw_rows.csv` to the repository root.")
     st.stop()
 
-raw_df, term_df, tweet_df, Xt_csr, terms, Z, var_ratio, sing_vals, n_pcs = load_and_compute_pca(default_csv)
+raw_df, term_df, tweet_df, Xt_csr, terms, term_labels_map, Z, var_ratio, sing_vals, n_pcs = load_and_compute_pca(default_csv)
 
 # 1. Sidebar Controls — Tweet Inspection, Source Type Filter & Term Controls
 st.sidebar.subheader("Inspect Specific Tweet")
@@ -312,7 +341,7 @@ with tab1:
         if weights_dict:
             weights_df = (
                 pd.DataFrame([
-                    {"Term": k, "TF-IDF Weight": v}
+                    {"Term": term_labels_map.get(k, k), "TF-IDF Weight": v}
                     for k, v in weights_dict.items()
                 ])
                 .sort_values("TF-IDF Weight", ascending=False)
@@ -349,7 +378,7 @@ with tab1:
         top_term_names = term_df["term"].head(n_matrix_terms).tolist()
         term_to_col = {t: idx for idx, t in enumerate(terms)}
         col_indices = [term_to_col[t] for t in top_term_names if t in term_to_col]
-        valid_col_names = [terms[c] for c in col_indices]
+        valid_col_names = [term_labels_map.get(terms[c], terms[c]) for c in col_indices]
 
         other_indices = [i for i in filtered_tweets.index.tolist() if i != sel_idx][: max(0, max_matrix_rows - 1)]
         display_indices = [sel_idx] + other_indices
@@ -360,7 +389,6 @@ with tab1:
         matrix_df = pd.DataFrame(sub_matrix, columns=valid_col_names)
         matrix_df.insert(0, "Source Type", sub_meta["segment"].values)
         matrix_df.insert(1, "Tweet (Spanish)", sub_meta["text"].str.slice(0, 90).values)
-        matrix_df.insert(2, "Tweet (English)", sub_meta["english_text"].str.slice(0, 90).values)
 
         st.dataframe(
             matrix_df.style.background_gradient(subset=valid_col_names, cmap="Blues", vmin=0.0).format({c: "{:.3f}" for c in valid_col_names}),
@@ -397,7 +425,7 @@ with tab2:
             y=q_df[pc_y],
             mode="markers+text",
             name=f"{direction_label} (Light → Dark)",
-            text=q_df["term"],
+            text=q_df["term_display"],
             textposition="top center",
             textfont=dict(size=11),
             marker=dict(
