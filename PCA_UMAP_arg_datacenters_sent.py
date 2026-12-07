@@ -449,15 +449,15 @@ with tab2:
 with tab3:
     st.caption(
         "Drag to pan and scroll to zoom across every deduplicated Spanish tweet colored by source segment, "
-        "alongside each segment's average PCA position (diamond centroids) and the selected tweet (red star). "
-        "Click any segment label or average position label in the legend to toggle it independently, or double-click a label to isolate it (double-click again to restore all)."
+        "alongside each segment's centroid (diamond markers) and the selected tweet (red star). "
+        "Click any segment label or centroid label in the legend to toggle it independently, or double-click a label to isolate it (double-click again to restore all)."
     )
     fig2 = px.scatter(
         tweet_df, x=pc_x, y=pc_y, color="segment",
         color_discrete_map=SEGMENT_COLORS,
         hover_data=["text", "english_text", "top_tfidf_terms"], opacity=0.35,
         labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
-        title=f"Tweet Projections & Average Segment Positions ({pc_x} vs {pc_y})"
+        title=f"Tweet Projections & Segment Centroids ({pc_x} vs {pc_y})"
     )
 
     seg_means = (
@@ -480,12 +480,12 @@ with tab3:
                 symbol="diamond",
                 line=dict(width=2, color="black"),
             ),
-            text=[f"Avg: {seg_name}"],
+            text=[seg_name],
             textposition="top center",
             textfont=dict(size=12, color="white"),
-            name=f"Avg Position · {seg_name}",
+            name=seg_name,
             hovertemplate=(
-                f"<b>Average Position: {seg_name}</b> ({srow['family']})<br>"
+                f"<b>{seg_name}</b> ({srow['family']})<br>"
                 f"Tweets (n): {srow['tweet_count']:,}<br>"
                 f"Mean {pc_x}: {srow['mean_x']:.4f}<br>"
                 f"Mean {pc_y}: {srow['mean_y']:.4f}<extra></extra>"
