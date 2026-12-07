@@ -1,4 +1,4 @@
-import re, unicodedata
+import re, time, unicodedata
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -14,16 +14,6 @@ from umap import UMAP
 
 st.set_page_config(page_title="Argentina Data Center PCA & UMAP", layout="wide")
 st.title("Argentina Data Center Sentiment — Interactive TF-IDF PCA & 3D UMAP Explorer")
-
-TEMAS = {
-    "AI & Technology": ["openai", "tecnologico", "infraestructura"],
-    "Energy & Resources": ["energia", "nuclear", "agua", "vaca_muerta", "energetico", "gas", "electrico", "capacidad", "recurso", "mega", "demanda", "generar", "sur_energy"],
-    "Economy & Investment": ["inversion", "millon", "empresa", "rigi", "super rigi", "desarrollo", "invertir", "plan", "dolares", "mercado", "mil"],
-    "Politics & Governance": ["milei", "gobierno", "presidente", "nacional"],
-    "Territory & Scope": ["patagonia", "mundo", "tierra", "global", "local", "futuro"],
-    "Actions & Other": ["construir", "venir", "instalar", "anunciar", "necesitar", "buscar", "super", "quedar", "querer", "convertir", "llegar"],
-}
-tema_de = {t: tema for tema, lista in TEMAS.items() for t in lista}
 
 SEGMENT_LABELS = {
     "outlet_post": "News & Official Outlets",
@@ -97,14 +87,6 @@ def translate_tweet(text):
             continue
     return "[Translation rate-limited by host IP — original Spanish shown above]"
 
-def detect_timestamp_series(df):
-    for col in ("created_at", "timestamp", "date", "tweet_date", "datetime", "time"):
-        if col in df.columns:
-            parsed = pd.to_datetime(df[col], errors="coerce", utc=True)
-            if parsed.notna().any():
-                return parsed.dt.tz_convert(None)
-    return pd.Series(pd.NaT, index=df.index)
-
 @st.cache_data
 def load_and_compute_pca(file_source):
     raw = pd.read_csv(file_source)
@@ -160,18 +142,16 @@ def load_and_compute_pca(file_source):
             tweet_term_weights.append({terms[row.indices[k]]: float(row.data[k]) for k in order})
 
     term_df = pd.DataFrame({
-        "term": terms, "mean_tfidf": mean_w,
-        "Theme": [tema_de.get(t, "Unassigned") for t in terms],
+        "term": terms,
+        "mean_tfidf": mean_w,
         **{f"PC{i+1}": pca.components_[i] for i in range(n_pcs)}
     }).sort_values("mean_tfidf", ascending=False)
 
     raw_seg = df["source_type"].fillna("general_public").astype(str)
     mapped_seg = raw_seg.map(SEGMENT_LABELS).fillna(raw_seg)
-    ts_series = detect_timestamp_series(df)
 
     tweet_df = pd.DataFrame({
         "tweet_id": df["tweet_id"].astype(str),
-        "created_at": ts_series,
         "text": df["text"],
         "english_text": df["english_text"],
         "segment_code": raw_seg,
@@ -213,7 +193,6 @@ selected_label = st.sidebar.selectbox("Select Tweet to Plot", tweet_options) if 
 
 only_tweet_terms = st.sidebar.checkbox("Show only terms in selected tweet", value=True)
 top_n = st.sidebar.slider("Top Corpus Terms (when unchecked)", 30, 300, 150, disabled=only_tweet_terms)
-sel_themes = st.sidebar.multiselect("Filter Term Themes", term_df["Theme"].unique(), default=list(term_df["Theme"].unique()))
 
 # 2. Sidebar Controls — PCA Axes
 st.sidebar.markdown("---")
@@ -231,17 +210,27 @@ umap_min_dist = st.sidebar.slider("UMAP min_dist (Cluster Tightness)", 0.0, 0.99
 # 4. Sidebar Pre-Translation Generator (Offline Cache)
 st.sidebar.markdown("---")
 st.sidebar.subheader("Pre-Translate Dataset (Offline Cache)")
+if "pretrans_df" not in st.session_state:
+    st.session_state.pretrans_df = None
+
 if st.sidebar.button("Generate & Download CSV with english_text"):
     prog = st.sidebar.progress(0.0)
+    status_txt = st.sidebar.empty()
     export_df = raw_df.copy()
     total_rows = len(export_df)
     for idx in range(total_rows):
         if not str(export_df.at[idx, "english_text"]).strip():
             export_df.at[idx, "english_text"] = translate_tweet(export_df.at[idx, "text"])
-        prog.progress((idx + 1) / total_rows)
+            time.sleep(0.35)
+        if idx % 10 == 0 or idx == total_rows - 1:
+            prog.progress((idx + 1) / total_rows)
+            status_txt.caption(f"Translated {idx + 1:,} / {total_rows:,} rows...")
+    st.session_state.pretrans_df = export_df
+
+if st.session_state.pretrans_df is not None:
     st.sidebar.download_button(
         label="Download Pre-Translated CSV",
-        data=export_df.to_csv(index=False).encode("utf-8"),
+        data=st.session_state.pretrans_df.to_csv(index=False).encode("utf-8"),
         file_name="dc_tweets_raw_rows.csv",
         mime="text/csv",
     )
@@ -279,23 +268,141 @@ else:
     sub_terms = term_df.head(top_n).copy()
     size_col = "mean_tfidf"
 
-sub_terms = sub_terms[sub_terms["Theme"].isin(sel_themes)]
+sub_terms["Direction"] = np.where(
+    sub_terms[pc_x] >= 0,
+    np.where(sub_terms[pc_y] >= 0, f"+{pc_x} / +{pc_y}", f"+{pc_x} / -{pc_y}"),
+    np.where(sub_terms[pc_y] >= 0, f"-{pc_x} / +{pc_y}", f"-{pc_x} / -{pc_y}"),
+)
 
 tab1, tab2, tab3, tab4 = st.tabs([
+    "TF-IDF Matrix & Tweet Inspector",
     "Selected Tweet Terms & Position (PCA)",
     "All Tweets Score Map (PCA)",
-    "3D UMAP: Agenda-Setters vs. Public Reaction",
-    "TF-IDF Matrix & Tweet Inspector"
+    "3D UMAP: Agenda-Setters vs. Public Reaction"
 ])
 
 with tab1:
     st.caption(
-        "Drag to pan and scroll to zoom across the PCA component loadings of the TF-IDF terms inside the selected tweet "
-        "(or top corpus terms) alongside the selected tweet's scaled projection (red star)."
+        "Filter tweets by source type, inspect the complete original Spanish tweet with its English translation "
+        "and top 15 TF-IDF term weightings, and explore the TF-IDF matrix across matching tweets."
     )
+
+    available_segments = [s for s in SEGMENT_LABELS.values() if s in tweet_df["segment"].unique()]
+    chosen_segments = st.multiselect(
+        "Filter by Source Type",
+        available_segments,
+        default=available_segments,
+        key="tfidf_tab_segments",
+    )
+
+    mat_filtered_df = tweet_df[tweet_df["segment"].isin(chosen_segments)].copy()
+
+    if mat_filtered_df.empty:
+        st.warning("No tweets match the selected source types.")
+    else:
+        def format_matrix_tweet_option(idx):
+            r = mat_filtered_df.loc[idx]
+            return f"[{r['segment']}] ({r['tweet_id']}) {r['text'][:70]}..."
+
+        chosen_idx = st.selectbox(
+            f"Choose a Tweet ({len(mat_filtered_df):,} matching tweets)",
+            mat_filtered_df.index.tolist(),
+            format_func=format_matrix_tweet_option,
+            key="tfidf_tab_tweet_select",
+        )
+
+        m_row = mat_filtered_df.loc[chosen_idx]
+        m_en = str(m_row["english_text"]).strip() or translate_tweet(m_row["text"])
+
+        st.markdown(f"**Source Type:** `{m_row['segment']}` (`{m_row['family']}`) &nbsp;|&nbsp; **Tweet ID:** `{m_row['tweet_id']}`")
+        t_col1, t_col2 = st.columns(2)
+        with t_col1:
+            st.markdown("**Complete Tweet (Spanish)**")
+            st.info(m_row["text"])
+        with t_col2:
+            st.markdown("**Complete Tweet (English Translation)**")
+            st.success(m_en)
+
+        weights_dict = m_row["term_weights"]
+        if weights_dict:
+            weights_df = (
+                pd.DataFrame([
+                    {"Term": k, "TF-IDF Weight": v}
+                    for k, v in weights_dict.items()
+                ])
+                .sort_values("TF-IDF Weight", ascending=False)
+                .head(15)
+                .reset_index(drop=True)
+            )
+            w_col1, w_col2 = st.columns([1, 1.3])
+            with w_col1:
+                st.markdown("**Top 15 Term Weightings in Selected Tweet**")
+                st.dataframe(
+                    weights_df.style.format({"TF-IDF Weight": "{:.4f}"}),
+                    use_container_width=True,
+                    height=320,
+                )
+            with w_col2:
+                fig_w = px.bar(
+                    weights_df.iloc[::-1],
+                    x="TF-IDF Weight",
+                    y="Term",
+                    orientation="h",
+                    title="Top 15 TF-IDF Term Weightings for Chosen Tweet",
+                )
+                fig_w.update_layout(height=340, margin=dict(l=10, r=10, t=40, b=10))
+                st.plotly_chart(fig_w, use_container_width=True)
+        else:
+            st.info("No non-zero TF-IDF terms remain for this tweet after stopword filtering.")
+
+        st.markdown("---")
+        st.subheader("TF-IDF Matrix (Filtered Tweets × Top Terms)")
+        mc1, mc2 = st.columns(2)
+        n_matrix_terms = mc1.slider("Number of Top Corpus Terms (Columns)", 10, 60, 25, key="tfidf_mat_cols")
+        max_matrix_rows = mc2.slider("Max Tweets Displayed in Matrix (Rows)", 10, 200, 50, key="tfidf_mat_rows")
+
+        top_term_names = term_df["term"].head(n_matrix_terms).tolist()
+        term_to_col = {t: idx for idx, t in enumerate(terms)}
+        col_indices = [term_to_col[t] for t in top_term_names if t in term_to_col]
+        valid_col_names = [terms[c] for c in col_indices]
+
+        other_indices = [i for i in mat_filtered_df.index.tolist() if i != chosen_idx][: max(0, max_matrix_rows - 1)]
+        display_indices = [chosen_idx] + other_indices
+
+        sub_matrix = Xt_csr[display_indices][:, col_indices].toarray()
+        sub_meta = tweet_df.loc[display_indices]
+
+        matrix_df = pd.DataFrame(sub_matrix, columns=valid_col_names)
+        matrix_df.insert(0, "Source Type", sub_meta["segment"].values)
+        matrix_df.insert(1, "Tweet (Spanish)", sub_meta["text"].str.slice(0, 90).values)
+        matrix_df.insert(2, "Tweet (English)", sub_meta["english_text"].str.slice(0, 90).values)
+
+        st.dataframe(
+            matrix_df.style.background_gradient(subset=valid_col_names, cmap="Blues", vmin=0.0).format({c: "{:.3f}" for c in valid_col_names}),
+            use_container_width=True,
+            height=450,
+        )
+
+with tab2:
+    st.caption(
+        "Drag to pan and scroll to zoom across the PCA component loadings of the TF-IDF terms inside the selected tweet "
+        "(or top corpus terms), color-coded by their directional quadrant across the selected PCs alongside the selected tweet's scaled projection (red star)."
+    )
+    direction_colors = {
+        f"+{pc_x} / +{pc_y}": "#1D4ED8",
+        f"+{pc_x} / -{pc_y}": "#059669",
+        f"-{pc_x} / +{pc_y}": "#D97706",
+        f"-{pc_x} / -{pc_y}": "#DC2626",
+    }
     fig = px.scatter(
-        sub_terms, x=pc_x, y=pc_y, color="Theme", size=size_col, text="term",
-        hover_data={size_col: ":.4f", "mean_tfidf": ":.4f"},
+        sub_terms,
+        x=pc_x,
+        y=pc_y,
+        color="Direction",
+        color_discrete_map=direction_colors,
+        size=size_col,
+        text="term",
+        hover_data={size_col: ":.4f", "mean_tfidf": ":.4f", pc_x: ":.4f", pc_y: ":.4f"},
         labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
         title=f"Terms in Selected Tweet & Projected Tweet Position ({pc_x} vs {pc_y})"
     )
@@ -314,7 +421,7 @@ with tab1:
     fig.add_vline(x=0, line_dash="dash", line_color="gray")
     st.plotly_chart(apply_pca_nav_layout(fig), use_container_width=True, config=PCA_PLOT_CONFIG)
 
-with tab2:
+with tab3:
     st.caption(
         "Drag to pan and scroll to zoom across every deduplicated Spanish tweet colored by source segment, "
         "highlighting the selected tweet (red star) to show its position relative to the full corpus."
@@ -337,7 +444,7 @@ with tab2:
     fig2.add_vline(x=0, line_dash="dash", line_color="gray")
     st.plotly_chart(apply_pca_nav_layout(fig2), use_container_width=True, config=PCA_PLOT_CONFIG)
 
-with tab3:
+with tab4:
     col_info1, col_info2 = st.columns(2)
     col_info1.info(
         "**Agenda-Setters (Warm Tones):** News & Official Outlets + Verified Voices (≥2K)."
@@ -428,133 +535,3 @@ with tab3:
         ))
     fig3.update_layout(height=720, margin=dict(l=0, r=0, b=0, t=45))
     st.plotly_chart(fig3, use_container_width=True)
-
-with tab4:
-    st.caption(
-        "Filter tweets by time window and source type, inspect the complete original Spanish tweet with its English translation "
-        "and exact TF-IDF term weightings, and explore the TF-IDF matrix across matching tweets."
-    )
-
-    f_col1, f_col2 = st.columns(2)
-    available_segments = [s for s in SEGMENT_LABELS.values() if s in tweet_df["segment"].unique()]
-    chosen_segments = f_col1.multiselect(
-        "Filter by Source Type",
-        available_segments,
-        default=available_segments,
-        key="tfidf_tab_segments",
-    )
-
-    valid_ts = tweet_df["created_at"].dropna()
-    if not valid_ts.empty:
-        min_dt = valid_ts.min().to_pydatetime()
-        max_dt = valid_ts.max().to_pydatetime()
-        if min_dt < max_dt:
-            start_dt, end_dt = f_col2.slider(
-                "Filter by Time Window",
-                min_value=min_dt,
-                max_value=max_dt,
-                value=(min_dt, max_dt),
-                format="YYYY-MM-DD HH:mm",
-                key="tfidf_tab_time_slider",
-            )
-            time_mask = tweet_df["created_at"].between(pd.Timestamp(start_dt), pd.Timestamp(end_dt))
-        else:
-            f_col2.info(f"Single timestamp in dataset: {min_dt:%Y-%m-%d %H:%M}")
-            time_mask = pd.Series(True, index=tweet_df.index)
-    else:
-        f_col2.warning("No timestamp column (`created_at` / `date`) detected in CSV; showing all rows.")
-        time_mask = pd.Series(True, index=tweet_df.index)
-
-    mat_filtered_df = tweet_df[tweet_df["segment"].isin(chosen_segments) & time_mask].copy()
-    if not valid_ts.empty:
-        mat_filtered_df = mat_filtered_df.sort_values("created_at", ascending=True)
-
-    if mat_filtered_df.empty:
-        st.warning("No tweets match the selected time window and source types.")
-    else:
-        def format_matrix_tweet_option(idx):
-            r = mat_filtered_df.loc[idx]
-            ts_str = r["created_at"].strftime("%Y-%m-%d %H:%M") if pd.notna(r["created_at"]) else "No timestamp"
-            return f"[{ts_str}] [{r['segment']}] ({r['tweet_id']}) {r['text'][:70]}..."
-
-        chosen_idx = st.selectbox(
-            f"Choose a Tweet ({len(mat_filtered_df):,} matching tweets)",
-            mat_filtered_df.index.tolist(),
-            format_func=format_matrix_tweet_option,
-            key="tfidf_tab_tweet_select",
-        )
-
-        m_row = mat_filtered_df.loc[chosen_idx]
-        m_en = str(m_row["english_text"]).strip() or translate_tweet(m_row["text"])
-        m_ts_display = m_row["created_at"].strftime("%Y-%m-%d %H:%M:%S") if pd.notna(m_row["created_at"]) else "N/A"
-
-        st.markdown(f"**Timestamp:** `{m_ts_display}` &nbsp;|&nbsp; **Source Type:** `{m_row['segment']}` (`{m_row['family']}`) &nbsp;|&nbsp; **Tweet ID:** `{m_row['tweet_id']}`")
-        t_col1, t_col2 = st.columns(2)
-        with t_col1:
-            st.markdown("**Complete Tweet (Spanish)**")
-            st.info(m_row["text"])
-        with t_col2:
-            st.markdown("**Complete Tweet (English Translation)**")
-            st.success(m_en)
-
-        weights_dict = m_row["term_weights"]
-        if weights_dict:
-            weights_df = (
-                pd.DataFrame([
-                    {"Term": k, "Theme": tema_de.get(k, "Unassigned"), "TF-IDF Weight": v}
-                    for k, v in weights_dict.items()
-                ])
-                .sort_values("TF-IDF Weight", ascending=False)
-                .reset_index(drop=True)
-            )
-            w_col1, w_col2 = st.columns([1, 1.3])
-            with w_col1:
-                st.markdown("**Term Weightings in Selected Tweet**")
-                st.dataframe(
-                    weights_df.style.format({"TF-IDF Weight": "{:.4f}"}),
-                    use_container_width=True,
-                    height=320,
-                )
-            with w_col2:
-                fig_w = px.bar(
-                    weights_df.iloc[::-1],
-                    x="TF-IDF Weight",
-                    y="Term",
-                    color="Theme",
-                    orientation="h",
-                    title="TF-IDF Term Weightings for Chosen Tweet",
-                )
-                fig_w.update_layout(height=340, margin=dict(l=10, r=10, t=40, b=10))
-                st.plotly_chart(fig_w, use_container_width=True)
-        else:
-            st.info("No non-zero TF-IDF terms remain for this tweet after stopword filtering.")
-
-        st.markdown("---")
-        st.subheader("TF-IDF Matrix (Filtered Tweets × Top Terms)")
-        mc1, mc2 = st.columns(2)
-        n_matrix_terms = mc1.slider("Number of Top Corpus Terms (Columns)", 10, 60, 25, key="tfidf_mat_cols")
-        max_matrix_rows = mc2.slider("Max Tweets Displayed in Matrix (Rows)", 10, 200, 50, key="tfidf_mat_rows")
-
-        top_term_names = term_df["term"].head(n_matrix_terms).tolist()
-        term_to_col = {t: idx for idx, t in enumerate(terms)}
-        col_indices = [term_to_col[t] for t in top_term_names if t in term_to_col]
-        valid_col_names = [terms[c] for c in col_indices]
-
-        # Ensure the chosen tweet is always included at the top of the displayed matrix slice
-        other_indices = [i for i in mat_filtered_df.index.tolist() if i != chosen_idx][: max(0, max_matrix_rows - 1)]
-        display_indices = [chosen_idx] + other_indices
-
-        sub_matrix = Xt_csr[display_indices][:, col_indices].toarray()
-        sub_meta = tweet_df.loc[display_indices]
-
-        matrix_df = pd.DataFrame(sub_matrix, columns=valid_col_names)
-        matrix_df.insert(0, "Time", sub_meta["created_at"].dt.strftime("%Y-%m-%d %H:%M").fillna("N/A").values)
-        matrix_df.insert(1, "Source Type", sub_meta["segment"].values)
-        matrix_df.insert(2, "Tweet (Spanish)", sub_meta["text"].str.slice(0, 90).values)
-        matrix_df.insert(3, "Tweet (English)", sub_meta["english_text"].str.slice(0, 90).values)
-
-        st.dataframe(
-            matrix_df.style.background_gradient(subset=valid_col_names, cmap="Blues", vmin=0.0).format({c: "{:.3f}" for c in valid_col_names}),
-            use_container_width=True,
-            height=450,
-        )
