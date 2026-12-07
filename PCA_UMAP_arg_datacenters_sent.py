@@ -16,12 +16,12 @@ st.set_page_config(page_title="Argentina Data Center PCA & UMAP", layout="wide")
 st.title("Argentina Data Center Sentiment — Interactive TF-IDF PCA & 3D UMAP Explorer")
 
 SEGMENT_LABELS = {
-    "outlet_post": "News & Official Outlets",
-    "verified_opinion": "Verified Voices (≥2K)",
-    "general_public": "Independent Public",
-    "news_quote": "News Commentators",
-    "news_reply": "Direct News Replies",
-    "news_thread": "Comment-Section Debates",
+    "outlet_post": "News Outlets",
+    "verified_opinion": "Verified Accounts",
+    "general_public": "Posting Independently",
+    "news_quote": "Quoting News",
+    "news_reply": "Replying to News",
+    "news_thread": "Debating News",
 }
 
 AGENDA_SETTER_CODES = {"outlet_post", "verified_opinion"}
@@ -32,21 +32,21 @@ FAMILY_COLORS = {
 }
 
 SEGMENT_COLORS = {
-    "News & Official Outlets": "#E8731A",
-    "Verified Voices (≥2K)": "#F59E0B",
-    "Independent Public": "#3B71CA",
-    "News Commentators": "#6C9AE2",
-    "Direct News Replies": "#1E3A8A",
-    "Comment-Section Debates": "#0EA5E9",
+    "News Outlets": "#E8731A",
+    "Verified Accounts": "#F59E0B",
+    "Posting Independently": "#3B71CA",
+    "Quoting News": "#6C9AE2",
+    "Replying to News": "#1E3A8A",
+    "Debating News": "#0EA5E9",
 }
 
 SEGMENT_LEGEND_LABELS = {
-    "News & Official Outlets": "Agenda-Setters · News & Official Outlets",
-    "Verified Voices (≥2K)": "Agenda-Setters · Verified Voices (≥2K)",
-    "Independent Public": "Public Reaction · Independent Public",
-    "News Commentators": "Public Reaction · News Commentators",
-    "Direct News Replies": "Public Reaction · Direct News Replies",
-    "Comment-Section Debates": "Public Reaction · Comment-Section Debates",
+    "News Outlets": "Agenda-Setters · News Outlets",
+    "Verified Accounts": "Agenda-Setters · Verified Accounts",
+    "Posting Independently": "Public Reaction · Posting Independently",
+    "Quoting News": "Public Reaction · Quoting News",
+    "Replying to News": "Public Reaction · Replying to News",
+    "Debating News": "Public Reaction · Debating News",
 }
 
 PCA_PLOT_CONFIG = {
@@ -450,7 +450,7 @@ with tab3:
     st.caption(
         "Drag to pan and scroll to zoom across every deduplicated Spanish tweet colored by source segment, "
         "alongside each segment's average PCA position (diamond centroids) and the selected tweet (red star). "
-        "Click any segment label in the legend to toggle that segment on or off, or double-click a label to isolate it (double-click again to restore all segments)."
+        "Click any segment label or average position label in the legend to toggle it independently, or double-click a label to isolate it (double-click again to restore all)."
     )
     fig2 = px.scatter(
         tweet_df, x=pc_x, y=pc_y, color="segment",
@@ -484,7 +484,6 @@ with tab3:
             textposition="top center",
             textfont=dict(size=12, color="black"),
             name=f"Avg Position · {seg_name}",
-            legendgroup=seg_name,
             hovertemplate=(
                 f"<b>Average Position: {seg_name}</b> ({srow['family']})<br>"
                 f"Tweets (n): {srow['tweet_count']:,}<br>"
@@ -520,10 +519,10 @@ with tab4:
     )
     col_info1, col_info2 = st.columns(2)
     col_info1.info(
-        "**Agenda-Setters (Warm Tones):** News & Official Outlets + Verified Voices (≥2K)."
+        "**Agenda-Setters (Warm Tones):** News Outlets + Verified Accounts."
     )
     col_info2.info(
-        "**Public Reaction (Cool Tones):** Independent Public, News Commentators, Direct News Replies & Comment-Section Debates."
+        "**Public Reaction (Cool Tones):** Posting Independently, Quoting News, Replying to News & Debating News."
     )
 
     view_mode = st.radio(
