@@ -230,6 +230,16 @@ if not default_csv.exists():
 
 raw_df, term_df, tweet_df, Xt_csr, terms, term_labels_map, Z, var_ratio, sing_vals, n_pcs = load_and_compute_pca(default_csv)
 
+# Refresh term labels dynamically so cached DataFrames always reflect term / translation formatting
+term_df["term_display"] = term_df["term"].map(term_labels_map).fillna(term_df["term"])
+tweet_df["top_tfidf_terms"] = [
+    ", ".join(
+        f"{term_labels_map.get(k, k)} ({v:.2f})"
+        for k, v in sorted(tw.items(), key=lambda x: x[1], reverse=True)[:8]
+    )
+    for tw in tweet_df["term_weights"]
+]
+
 # 1. Sidebar Controls — Tweet Inspection, Source Type Filter & Term Controls
 st.sidebar.subheader("Inspect Specific Tweet")
 available_segments = [s for s in SEGMENT_LABELS.values() if s in tweet_df["segment"].unique()]
