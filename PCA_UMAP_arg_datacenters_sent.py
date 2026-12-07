@@ -1,4 +1,5 @@
 import re, time, unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -75,17 +76,76 @@ def translate_tweet(text):
     clean_t = re.sub(r"https?://\S+", "", str(text)).strip()
     if not clean_t:
         return "[No translatable text]"
-    for translator in (
-        lambda t: MyMemoryTranslator(source="es-ES", target="en-US").translate(t[:500]),
-        lambda t: GoogleTranslator(source="es", target="en").translate(t),
-    ):
-        try:
-            res = translator(clean_t)
-            if res:
-                return res
-        except Exception:
-            continue
-    return "[Translation rate-limited by host IP — original Spanish shown above]"
+    chunks = [clean_t[i:i+4500] for i in range(0, len(clean_t), 4500)]
+    translated_chunks = []
+    for chunk in chunks:
+        translated_chunk = ""
+        for translator in (
+            lambda t: GoogleTranslator(source="es", target="en").translate(t),
+            lambda t: MyMemoryTranslator(source="es-ES", target="en-US").translate(t[:500]),
+        ):
+            try:
+                res = translator(chunk)
+                if res:
+                    translated_chunk = res
+                    break
+            except Exception:
+                continue
+        translated_chunks.append(translated_chunk if translated_chunk else chunk)
+    return " ".join(translated_chunks)
+
+@st.cache_data(show_spinner="Batch translating dataset...")
+def batch_translate_series(text_series):
+    cleaned = text_series.fillna("").apply(lambda t: re.sub(r"https?://\S+", "", str(t)).strip())
+    unique_texts = [t for t in cleaned.unique().tolist() if t]
+
+    DELIM = "\n|||\n"
+    text_to_chunks = {}
+    all_unique_chunks = set()
+    for txt in unique_texts:
+        safe_txt = txt.replace("|||", " ")
+        chunks = [safe_txt[i:i+4500] for i in range(0, len(safe_txt), 4500)]
+        text_to_chunks[txt] = chunks
+        all_unique_chunks.update(chunks)
+
+    batches, cur_batch, cur_len = [], [], 0
+    for chk in all_unique_chunks:
+        if cur_len + len(chk) + len(DELIM) > 4500 and cur_batch:
+            batches.append(cur_batch)
+            cur_batch, cur_len = [], 0
+        cur_batch.append(chk)
+        cur_len += len(chk) + len(DELIM)
+    if cur_batch:
+        batches.append(cur_batch)
+
+    def _translate_batch(batch_list):
+        joined = DELIM.join(batch_list)
+        for attempt in range(3):
+            try:
+                res = GoogleTranslator(source="es", target="en").translate(joined)
+                parts = [p.strip() for p in res.split("|||")]
+                if len(parts) == len(batch_list) and all(parts):
+                    return dict(zip(batch_list, parts))
+            except Exception:
+                time.sleep(1.0 * (attempt + 1))
+        out = {}
+        for item in batch_list:
+            try:
+                out[item] = GoogleTranslator(source="es", target="en").translate(item) or item
+            except Exception:
+                out[item] = item
+        return out
+
+    chunk_map = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for fut in as_completed([pool.submit(_translate_batch, b) for b in batches]):
+            chunk_map.update(fut.result())
+
+    full_map = {"": "[No translatable text]"}
+    for orig_txt, chunks in text_to_chunks.items():
+        full_map[orig_txt] = " ".join(chunk_map.get(c, c) for c in chunks)
+
+    return cleaned.map(full_map).fillna("[No translatable text]")
 
 @st.cache_data
 def load_and_compute_pca(file_source):
@@ -224,17 +284,9 @@ if "pretrans_df" not in st.session_state:
     st.session_state.pretrans_df = None
 
 if st.sidebar.button("Generate & Download CSV with english_text"):
-    prog = st.sidebar.progress(0.0)
-    status_txt = st.sidebar.empty()
     export_df = raw_df.copy()
-    total_rows = len(export_df)
-    for idx in range(total_rows):
-        if not str(export_df.at[idx, "english_text"]).strip():
-            export_df.at[idx, "english_text"] = translate_tweet(export_df.at[idx, "text"])
-            time.sleep(0.35)
-        if idx % 10 == 0 or idx == total_rows - 1:
-            prog.progress((idx + 1) / total_rows)
-            status_txt.caption(f"Translated {idx + 1:,} / {total_rows:,} rows...")
+    missing_mask = export_df["english_text"].str.strip() == ""
+    export_df.loc[missing_mask, "english_text"] = batch_translate_series(export_df.loc[missing_mask, "text"])
     st.session_state.pretrans_df = export_df
 
 if st.session_state.pretrans_df is not None:
