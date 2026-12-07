@@ -10,8 +10,8 @@ Data centers need energy, water and political support. In Argentina the announce
 
 We collected tweets about data centers in Argentina and split the accounts into two voices:
 
-- **Agenda-Setters**: news outlet posts and verified opinion accounts (863 tweets).
-- **Public Reaction**: people who reply to, quote or debate the news, and general public accounts (2,445 tweets).
+- **Agenda-Setters**: news outlet posts and verified opinion accounts.
+- **Public Reaction**: people who reply to, quote or debate the news, and general public accounts.
 
 ## What we did
 
