@@ -1,6 +1,7 @@
 import re, time, unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+import requests
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -69,10 +70,21 @@ def apply_pca_nav_layout(fig_obj):
 
 BASE_DIR = Path(__file__).resolve().parent
 default_csv = BASE_DIR / "dc_tweets_raw_rows.csv"
-uploaded_file = st.sidebar.file_uploader("Upload raw tweets CSV (optional)", type=["csv"])
+
+def _google_gtx_fallback(chunk):
+    resp = requests.get(
+        "https://translate.googleapis.com/translate_a/single",
+        params={"client": "gtx", "sl": "es", "tl": "en", "dt": "t", "q": chunk},
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=8,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    return "".join(part[0] for part in data[0] if part and part[0]).strip()
 
 def _translate_single_chunk(chunk):
     for fn in (
+        _google_gtx_fallback,
         lambda t: GoogleTranslator(source="es", target="en").translate(t),
         lambda t: MyMemoryTranslator(source="es-ES", target="en-US").translate(t[:480]),
     ):
@@ -82,10 +94,9 @@ def _translate_single_chunk(chunk):
                 if res and "MYMEMORY WARNING" not in res and res.strip().lower() != chunk.strip().lower():
                     return res.strip()
             except Exception:
-                time.sleep(0.8 * (attempt + 1))
+                time.sleep(0.5 * (attempt + 1))
     return ""
 
-@st.cache_data(show_spinner=False)
 def translate_tweet(text):
     clean_t = re.sub(r"https?://\S+", "", str(text)).strip()
     if not clean_t:
@@ -93,29 +104,7 @@ def translate_tweet(text):
     chunks = [clean_t[i:i+450] for i in range(0, len(clean_t), 450)]
     out_chunks = [_translate_single_chunk(c) for c in chunks]
     joined = " ".join(c for c in out_chunks if c).strip()
-    return joined if joined else "[Translation failed — retry or check network]"
-
-@st.cache_data(show_spinner="Translating unique tweets to English...")
-def batch_translate_series(text_series):
-    cleaned = text_series.fillna("").apply(lambda t: re.sub(r"https?://\S+", "", str(t)).strip())
-    unique_texts = [t for t in cleaned.unique().tolist() if t]
-
-    text_to_chunks = {txt: [txt[i:i+450] for i in range(0, len(txt), 450)] for txt in unique_texts}
-    unique_chunks = list({c for chunks in text_to_chunks.values() for c in chunks})
-
-    chunk_map = {}
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = {pool.submit(_translate_single_chunk, c): c for c in unique_chunks}
-        for fut in as_completed(futures):
-            c = futures[fut]
-            chunk_map[c] = fut.result()
-
-    full_map = {"": "[No translatable text]"}
-    for orig_txt, chunks in text_to_chunks.items():
-        translated = " ".join(chunk_map.get(c, "") for c in chunks).strip()
-        full_map[orig_txt] = translated if translated else "[Translation failed]"
-
-    return cleaned.map(full_map).fillna("[No translatable text]")
+    return joined if joined else "[Translation blocked on cloud IP — pre-translate CSV locally]"
 
 @st.cache_data
 def load_and_compute_pca(file_source):
@@ -206,15 +195,13 @@ def compute_umap_3d(_Z, n_rows, n_neighbors=15, min_dist=0.1):
     )
     return reducer.fit_transform(_Z)
 
-data_source = uploaded_file if uploaded_file is not None else default_csv
-if uploaded_file is None and not default_csv.exists():
-    st.error(f"Missing `{default_csv}`. Commit `dc_tweets_raw_rows.csv` to the repository root or upload it in the sidebar.")
+if not default_csv.exists():
+    st.error(f"Missing `{default_csv}`. Commit `dc_tweets_raw_rows.csv` to the repository root.")
     st.stop()
 
-raw_df, term_df, tweet_df, Xt_csr, terms, Z, var_ratio, sing_vals, n_pcs = load_and_compute_pca(data_source)
+raw_df, term_df, tweet_df, Xt_csr, terms, Z, var_ratio, sing_vals, n_pcs = load_and_compute_pca(default_csv)
 
 # 1. Sidebar Controls — Tweet Inspection, Source Type Filter & Term Controls
-st.sidebar.markdown("---")
 st.sidebar.subheader("Inspect Specific Tweet")
 available_segments = [s for s in SEGMENT_LABELS.values() if s in tweet_df["segment"].unique()]
 chosen_segments = st.sidebar.multiselect(
@@ -247,28 +234,6 @@ st.sidebar.subheader("3D UMAP Manifold Controls")
 umap_neighbors = st.sidebar.slider("UMAP n_neighbors (Local vs Global)", 5, 50, 15, step=1)
 umap_min_dist = st.sidebar.slider("UMAP min_dist (Cluster Tightness)", 0.0, 0.99, 0.10, step=0.05)
 
-# 4. Sidebar Pre-Translation Generator (Offline Cache)
-st.sidebar.markdown("---")
-st.sidebar.subheader("Pre-Translate Dataset (Offline Cache)")
-if "pretrans_df" not in st.session_state:
-    st.session_state.pretrans_df = None
-
-if st.sidebar.button("Generate & Download CSV with english_text"):
-    export_df = raw_df.copy()
-    is_dup_or_empty = (export_df["english_text"].str.strip() == "") | (
-        export_df["english_text"].str.strip() == export_df["text"].str.strip()
-    )
-    export_df.loc[is_dup_or_empty, "english_text"] = batch_translate_series(export_df.loc[is_dup_or_empty, "text"])
-    st.session_state.pretrans_df = export_df
-
-if st.session_state.pretrans_df is not None:
-    st.sidebar.download_button(
-        label="Download Pre-Translated CSV",
-        data=st.session_state.pretrans_df.to_csv(index=False).encode("utf-8"),
-        file_name="dc_tweets_raw_rows.csv",
-        mime="text/csv",
-    )
-
 umap_coords = compute_umap_3d(Z, len(tweet_df), n_neighbors=umap_neighbors, min_dist=umap_min_dist)
 tweet_df["UMAP1"] = umap_coords[:, 0]
 tweet_df["UMAP2"] = umap_coords[:, 1]
@@ -284,7 +249,11 @@ if selected_label:
         sel_idx = matched_rows.index[0]
         sel_row = matched_rows.iloc[0]
         pre_en = str(sel_row["english_text"]).strip()
-        is_valid_pre = bool(pre_en) and pre_en.lower() != str(sel_row["text"]).strip().lower()
+        is_valid_pre = (
+            bool(pre_en)
+            and pre_en.lower() != str(sel_row["text"]).strip().lower()
+            and not pre_en.startswith("[Translation")
+        )
         translated_text = pre_en if is_valid_pre else translate_tweet(sel_row["text"])
 
 ix, iy = int(pc_x[2:]) - 1, int(pc_y[2:]) - 1
@@ -475,16 +444,8 @@ with tab3:
     st.caption(
         "Drag to pan and scroll to zoom across every deduplicated Spanish tweet colored by source segment, "
         "alongside each segment's centroid (diamond markers) and the selected tweet (red star). "
-        "Click any segment label or centroid label in the legend to toggle it independently, or double-click a label to isolate it (double-click again to restore all)."
+        "Click any segment label or Avg centroid label in the legend to toggle it independently, or double-click a label to isolate it (double-click again to restore all)."
     )
-    fig2 = px.scatter(
-        tweet_df, x=pc_x, y=pc_y, color="segment",
-        color_discrete_map=SEGMENT_COLORS,
-        hover_data=["text", "english_text", "top_tfidf_terms"], opacity=0.35,
-        labels={pc_x: f"{pc_x} ({var_ratio[ix]:.2%} var)", pc_y: f"{pc_y} ({var_ratio[iy]:.2%} var)"},
-        title=f"Tweet Projections & Segment Centroids ({pc_x} vs {pc_y})"
-    )
-
     seg_means = (
         tweet_df.groupby(["segment", "family"], as_index=False)
         .agg(
@@ -492,15 +453,43 @@ with tab3:
             mean_y=(pc_y, "mean"),
             tweet_count=("tweet_id", "count"),
         )
+        .set_index("segment")
     )
-    for _, srow in seg_means.iterrows():
-        seg_name = srow["segment"]
+
+    ordered_tab3_segs = [s for s in SEGMENT_LABELS.values() if s in seg_means.index] + [
+        s for s in seg_means.index if s not in SEGMENT_LABELS.values()
+    ]
+
+    fig2 = go.Figure()
+
+    for seg_name in ordered_tab3_segs:
+        seg_sub = tweet_df[tweet_df["segment"] == seg_name]
+        srow = seg_means.loc[seg_name]
+        seg_color = SEGMENT_COLORS.get(seg_name, "#111827")
+
+        fig2.add_trace(go.Scatter(
+            x=seg_sub[pc_x],
+            y=seg_sub[pc_y],
+            mode="markers",
+            name=seg_name,
+            marker=dict(color=seg_color, opacity=0.35),
+            customdata=np.stack([seg_sub["text"], seg_sub["english_text"], seg_sub["top_tfidf_terms"]], axis=-1),
+            hovertemplate=(
+                f"<b>{seg_name}</b><br>"
+                f"{pc_x}: %{{x:.4f}}<br>"
+                f"{pc_y}: %{{y:.4f}}<br>"
+                "text: %{customdata[0]}<br>"
+                "english_text: %{customdata[1]}<br>"
+                "top_tfidf_terms: %{customdata[2]}<extra></extra>"
+            ),
+        ))
+
         fig2.add_trace(go.Scatter(
             x=[srow["mean_x"]],
             y=[srow["mean_y"]],
             mode="markers+text",
             marker=dict(
-                color=SEGMENT_COLORS.get(seg_name, "#111827"),
+                color=seg_color,
                 size=16,
                 symbol="diamond",
                 line=dict(width=2, color="black"),
@@ -508,9 +497,9 @@ with tab3:
             text=[seg_name],
             textposition="top center",
             textfont=dict(size=12, color="white"),
-            name=seg_name,
+            name=f"Avg: {seg_name}",
             hovertemplate=(
-                f"<b>{seg_name}</b> ({srow['family']})<br>"
+                f"<b>Avg: {seg_name}</b> ({srow['family']})<br>"
                 f"Tweets (n): {srow['tweet_count']:,}<br>"
                 f"Mean {pc_x}: {srow['mean_x']:.4f}<br>"
                 f"Mean {pc_y}: {srow['mean_y']:.4f}<extra></extra>"
@@ -525,15 +514,20 @@ with tab3:
             name="Selected Tweet",
             hovertext=f"Tweet: {sel_row['text']}<br>Translation: {translated_text}<br>Terms: {sel_row['top_tfidf_terms']}"
         ))
+
     fig2.add_hline(y=0, line_dash="dash", line_color="gray")
     fig2.add_vline(x=0, line_dash="dash", line_color="gray")
     fig2 = apply_pca_nav_layout(fig2)
     fig2.update_layout(
+        title=f"Tweet Projections & Segment Centroids ({pc_x} vs {pc_y})",
+        xaxis_title=f"{pc_x} ({var_ratio[ix]:.2%} var)",
+        yaxis_title=f"{pc_y} ({var_ratio[iy]:.2%} var)",
+        legend_title_text="segment",
         legend=dict(
             font=dict(size=15),
             title=dict(font=dict(size=16)),
             itemsizing="constant",
-        )
+        ),
     )
     st.plotly_chart(fig2, use_container_width=True, config=PCA_PLOT_CONFIG)
 
